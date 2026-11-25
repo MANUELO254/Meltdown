@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.29;
+
+import {Test} from "forge-std/Test.sol";
+import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
+import {IPayable} from "reactive-lib/interfaces/IPayable.sol";
+import {AbstractPayer} from "reactive-lib/base/AbstractPayer.sol";
+import {AbstractCallback} from "reactive-lib/base/AbstractCallback.sol";
+
+import {MeltVault} from "../src/MeltVault.sol";
+import {MeltReactive} from "../src/MeltReactive.sol";
+import {ProofOfDone} from "../src/ProofOfDone.sol";
+import {MockGovernor} from "../src/mocks/MockGovernor.sol";
+import {MockMultisig} from "../src/mocks/MockMultisig.sol";
+import {MockERC20} from "../src/mocks/MockERC20.sol";
+
+/// @notice Stands in for both the Reactive system contract (0x8888…) and the callback proxy.
+///         When autoDeliver is on, a callback request is delivered straight to the recipient,
+///         with the first argument overwritten by the requesting contract, as the real proxy does.
+contract MockSystem {
+    struct Cfg {
+        uint256 chainId;
+        address recipient;
+        uint64 gasLimit;
+        bytes payload;
+    }
+
+    bool public autoDeliver;
+    uint256 public callbackCount;
+    uint256 public subscriptionCount;
+    bytes public lastPayload;
+
+    function setAutoDeliver(bool v) external {
+        autoDeliver = v;
+    }
+
+    function subscribe(uint256, address, uint256, uint256, uint256, uint256) external {
+        subscriptionCount += 1;
+    }
+
+    function unsubscribe(uint256, address, uint256, uint256, uint256, uint256) external {
+        subscriptionCount -= 1;
+    }
+
+    function debt(address) external pure returns (uint256) {
+        return 0;
+    }
+
+    receive() external payable {}
+
+    function requestCallbackV_1_0(Cfg calldata cfg) external {
+        bytes memory p = cfg.payload;
+        address sender = msg.sender;
+        assembly {
+            mstore(add(p, 36), sender)
+        }
+        lastPayload = p;
+        callbackCount += 1;
+        if (autoDeliver) {
+            (bool ok, bytes memory ret) = cfg.recipient.call{gas: cfg.gasLimit}(p);
+            if (!ok) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            }
+        }
+    }
+}
+
+contract MeltdownTest is Test {
+    address constant SYSTEM = 0x8888888888888888888888888888888888888888;
+    address constant CRON_SOURCE = 0x0000000000000000000000000000000000fffFfF;
+    uint256 constant CRON10 = 0x04463f7c1651e6b9774d7f85c85bb94654e3c46ca79b0c16fb16d4183307b687;
+
+    uint256 constant VOTECAST = uint256(keccak256("VoteCast(address,uint256,uint8,uint256,string)"));
+    uint256 constant DONE = uint256(keccak256("Done(address,address,bytes32)"));
+    uint256 constant APPROVED = uint256(keccak256("Approved(uint256,address)"));
+    uint256 constant OPENED = uint256(keccak256("Opened(uint256)"));
+
+    uint256 ANY;
+
+    MockSystem sys;
+    MeltReactive reactive;
+    MeltVault vault;
+    MockGovernor gov;
+    ProofOfDone pod;
+    MockERC20 usdc;
+
+    address alice = makeAddr("alice");
+    address bob = makeAddr("bob");
+    address carol = makeAddr("carol");
+    address cause = makeAddr("cause");
+
+    function setUp() public {
+        vm.warp(1_000_000);
+        vm.etch(SYSTEM, address(new MockSystem()).code);
+        sys = MockSystem(payable(SYSTEM));
+        sys.setAutoDeliver(true);
+
+        reactive = new MeltReactive(CRON10);
+        vault = new MeltVault(IPayable(payable(SYSTEM)), address(reactive));
+        reactive.setVault(block.chainid, address(vault));
+        ANY = vault.ANY();
+
+        gov = new MockGovernor();
+        gov.propose("Fund the grants round");
+        pod = new ProofOfDone();
+        reactive.addSource(block.chainid, address(gov), VOTECAST);
+        reactive.addSource(block.chainid, address(pod), DONE);
+
+        usdc = new MockERC20("Test USDC", "tUSDC", 6);
+        address[3] memory people = [alice, bob, carol];
+        for (uint256 i; i < 3; ++i) {
+            usdc.mint(people[i], 1_000e6);
+            vm.prank(people[i]);
+            usdc.approve(address(vault), type(uint256).max);
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    function _terms(uint128 stake, uint16 rateBps, uint32 period, uint64 deadline)
+        internal
+        view
+        returns (MeltVault.Terms memory)
+    {
+        return MeltVault.Terms({
+            token: address(usdc),
+            stake: stake,
+            rateBps: rateBps,
+            capBps: 5_000,
+            period: period,
+            deadline: deadline,
+            grace: 0,
+            expiryDelay: 7 days
+        });
+    }
+
+    function _voteTask(address who) internal view returns (MeltVault.TaskSpec memory) {
+        return MeltVault.TaskSpec(block.chainid, address(gov), VOTECAST, uint256(uint160(who)), ANY, ANY);
+    }
+
+    function _log(address emitter, uint256 t0, uint256 t1, uint256 t2, uint256 t3)
+        internal
+        view
+        returns (IReactive.LogRecord memory l)
+    {
+        l.chainId = block.chainid;
+        l.contractAddress = emitter;
+        l.topic0 = t0;
+        l.topic1 = t1;
+        l.topic2 = t2;
+        l.topic3 = t3;
+        l.opCode = 4;
+    }
+
+    function _react(IReactive.LogRecord memory l) internal {
+        vm.prank(SYSTEM);
+        reactive.react(l);
+    }
+
+    /// @dev Cast a vote and relay the resulting event through the reactive contract.
+    function _vote(address who) internal {
+        vm.prank(who);
+        gov.castVote(1, 1);
+        _react(_log(address(gov), VOTECAST, uint256(uint160(who)), 0, 0));
+    }
+
+    function _solo(address who, uint128 stake, uint16 rate) internal returns (uint256 id) {
+        MeltVault.TaskSpec[] memory none = new MeltVault.TaskSpec[](0);
+        vm.prank(who);
+        id = vault.createSolo(_terms(stake, rate, 1 hours, uint64(block.timestamp + 1 hours)), cause, _voteTask(who), none);
+    }
+
+    function _duel(uint128 stake, uint16 rate) internal returns (uint256 pactId, uint256 a, uint256 b) {
+        address[] memory members = new address[](2);
+        members[0] = alice;
+        members[1] = bob;
+        MeltVault.TaskSpec[] memory tasks = new MeltVault.TaskSpec[](2);
+        tasks[0] = _voteTask(alice);
+        tasks[1] = _voteTask(bob);
+        pactId = vault.createPact(_terms(stake, rate, 1 hours, uint64(block.timestamp + 1 hours)), cause, members, tasks);
+        vm.prank(alice);
+        a = vault.joinPact(pactId, 0);
+        vm.prank(bob);
+        b = vault.joinPact(pactId, 1);
+    }
+
+    function _status(uint256 id) internal view returns (MeltVault.Status s) {
+        (, s,,,,,,,,,,,,,,,,) = vault.commitments(id);
+    }
+
+    // ------------------------------------------------------------------ solo
+
+    function test_Solo_WorkedExampleFromSpec() public {
+        // 20 USDC, 2%/h, deadline in 1h, voted 3h10m after the deadline: 1.2 melted, 18.8 back.
+        uint256 id = _solo(alice, 20e6, 200);
+        vm.warp(block.timestamp + 1 hours + 3 hours + 10 minutes);
+        _vote(alice);
+
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 18.8e6);
+        assertEq(vault.claimable(address(usdc), cause), 1.2e6);
+    }
+
+    function test_Solo_DoneBeforeDeadlineMeltsNothing() public {
+        uint256 id = _solo(alice, 20e6, 200);
+        _vote(alice);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 20e6);
+        assertEq(vault.claimable(address(usdc), cause), 0);
+    }
+
+    function test_Solo_MeltStopsAtCapThenExpires() public {
+        uint256 id = _solo(alice, 20e6, 200);
+        vm.warp(block.timestamp + 1 hours + 40 hours);
+        vault.settle(id);
+        assertEq(vault.claimable(address(usdc), cause), 10e6, "cap is 50%");
+
+        vm.warp(block.timestamp + 8 days);
+        vault.settle(id);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Expired));
+        assertEq(vault.claimable(address(usdc), alice), 10e6);
+    }
+
+    function test_Solo_ClaimPaysOut() public {
+        _solo(alice, 20e6, 200);
+        _vote(alice);
+        uint256 before = usdc.balanceOf(alice);
+        vm.prank(alice);
+        vault.claim(address(usdc));
+        assertEq(usdc.balanceOf(alice) - before, 20e6);
+        vm.expectRevert(MeltVault.NothingToClaim.selector);
+        vm.prank(alice);
+        vault.claim(address(usdc));
+    }
+
+    function test_Solo_SomeoneElsesVoteDoesNotCount() public {
+        uint256 id = _solo(alice, 20e6, 200);
+        _vote(bob);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+    }
+
+    function test_Solo_LateVoteAfterExpiryClosesAsExpired() public {
+        uint256 id = _solo(alice, 20e6, 200);
+        vm.warp(block.timestamp + 9 days);
+        _vote(alice);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Expired));
+        assertEq(vault.claimable(address(usdc), alice), 10e6);
+    }
+
+    // ------------------------------------------------------------------ validation and access
+
+    function test_Revert_TaskMustBeOwnersOwnAction() public {
+        MeltVault.TaskSpec[] memory none = new MeltVault.TaskSpec[](0);
+        MeltVault.Terms memory t = _terms(20e6, 200, 1 hours, uint64(block.timestamp + 1 hours));
+        vm.prank(alice);
+        vm.expectRevert(MeltVault.BadTask.selector);
+        vault.createSolo(t, cause, _voteTask(bob), none);
+    }
+
+    function test_Revert_SinkCannotBeSelf() public {
+        MeltVault.TaskSpec[] memory none = new MeltVault.TaskSpec[](0);
+        MeltVault.Terms memory t = _terms(20e6, 200, 1 hours, uint64(block.timestamp + 1 hours));
+        vm.prank(alice);
+        vm.expectRevert(MeltVault.BadSink.selector);
+        vault.createSolo(t, alice, _voteTask(alice), none);
+    }
+
+    function test_Revert_CallbackOnlyFromProxy() public {
+        vm.expectRevert(abi.encodeWithSelector(AbstractPayer.NotAuthorized.selector, address(this), SYSTEM));
+        vault.onTaskEvent(address(reactive), block.chainid, address(gov), VOTECAST, uint256(uint160(alice)), 0, 0);
+    }
+
+    function test_Revert_CallbackOnlyFromOurReactiveContract() public {
+        address impostor = makeAddr("impostor");
+        vm.prank(SYSTEM);
+        vm.expectRevert(
+            abi.encodeWithSelector(AbstractCallback.CallbackNotAuthorized.selector, impostor, address(reactive))
+        );
+        vault.onTaskEvent(impostor, block.chainid, address(gov), VOTECAST, uint256(uint160(alice)), 0, 0);
+    }
+
+    function test_Revert_ReactOnlyFromSystem() public {
+        vm.expectRevert();
+        reactive.react(_log(address(gov), VOTECAST, uint256(uint160(alice)), 0, 0));
+    }
+
+    function test_Revert_ReactiveAdminOnlyOwner() public {
+        vm.prank(alice);
+        vm.expectRevert(MeltReactive.OnlyOwner.selector);
+        reactive.addSource(1, address(1), 1);
+    }
+
+    function test_UnknownSourceIsIgnored() public {
+        uint256 before = sys.callbackCount();
+        _react(_log(makeAddr("randomContract"), VOTECAST, uint256(uint160(alice)), 0, 0));
+        assertEq(sys.callbackCount(), before);
+    }
+
+    // ------------------------------------------------------------------ duels and pacts
+
+    function test_Duel_FirstFinisherTakesPotThenLaterMelt() public {
+        (, uint256 a, uint256 b) = _duel(50e6, 500); // 5%/h of 50 = 2.5 per hour each
+        vm.warp(block.timestamp + 1 hours + 4 hours);
+        _vote(alice); // both melted 10 into the pot; alice takes it
+
+        assertEq(uint8(_status(a)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 40e6 + 20e6);
+
+        vm.warp(block.timestamp + 2 hours); // bob melts 5 more, straight to alice
+        _vote(bob);
+        assertEq(uint8(_status(b)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 65e6);
+        assertEq(vault.claimable(address(usdc), bob), 35e6);
+        assertEq(vault.claimable(address(usdc), cause), 0);
+    }
+
+    function test_Pact_CancelledIfNotFullByDeadline() public {
+        address[] memory members = new address[](2);
+        members[0] = alice;
+        members[1] = bob;
+        MeltVault.TaskSpec[] memory tasks = new MeltVault.TaskSpec[](2);
+        tasks[0] = _voteTask(alice);
+        tasks[1] = _voteTask(bob);
+        uint256 pactId =
+            vault.createPact(_terms(50e6, 500, 1 hours, uint64(block.timestamp + 1 hours)), cause, members, tasks);
+        vm.prank(alice);
+        uint256 a = vault.joinPact(pactId, 0);
+
+        vm.warp(block.timestamp + 5 hours);
+        vault.settle(a);
+        assertEq(uint8(_status(a)), uint8(MeltVault.Status.Cancelled));
+        assertEq(vault.claimable(address(usdc), alice), 50e6, "full refund, no melt");
+
+        vm.prank(bob);
+        vm.expectRevert(MeltVault.BadPact.selector);
+        vault.joinPact(pactId, 1);
+    }
+
+    function test_Pact_NobodyFinishesPotGoesToCause() public {
+        (, uint256 a, uint256 b) = _duel(50e6, 500);
+        vm.warp(block.timestamp + 9 days);
+        vault.settle(a);
+        vault.settle(b);
+        assertEq(vault.claimable(address(usdc), alice), 25e6);
+        assertEq(vault.claimable(address(usdc), bob), 25e6);
+        assertEq(vault.claimable(address(usdc), cause), 50e6);
+    }
+
+    function test_SignerBond_LateSignersPayTheOnesWhoSigned() public {
+        address[] memory signers = new address[](3);
+        signers[0] = alice;
+        signers[1] = bob;
+        signers[2] = carol;
+        MockMultisig safe = new MockMultisig(signers, 3);
+        reactive.addSource(block.chainid, address(safe), APPROVED);
+        vm.prank(alice);
+        uint256 txId = safe.propose("Pay the auditors");
+
+        MeltVault.TaskSpec[] memory tasks = new MeltVault.TaskSpec[](3);
+        for (uint256 i; i < 3; ++i) {
+            tasks[i] = MeltVault.TaskSpec(block.chainid, address(safe), APPROVED, txId, uint256(uint160(signers[i])), ANY);
+        }
+        uint256 pactId =
+            vault.createPact(_terms(30e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, signers, tasks);
+        for (uint256 i; i < 3; ++i) {
+            vm.prank(signers[i]);
+            vault.joinPact(pactId, i);
+        }
+
+        // Alice signs on time. Bob signs 2h late, carol 4h late. 10%/h of 30 = 3 per hour.
+        vm.prank(alice);
+        safe.approve(txId);
+        _react(_log(address(safe), APPROVED, txId, uint256(uint160(alice)), 0));
+
+        vm.warp(block.timestamp + 1 hours + 2 hours);
+        vm.prank(bob);
+        safe.approve(txId);
+        _react(_log(address(safe), APPROVED, txId, uint256(uint160(bob)), 0));
+        // bob melted 6 -> alice; carol melted 6 so far -> alice (only alice had signed)
+        assertEq(vault.claimable(address(usdc), alice), 30e6 + 12e6);
+        assertEq(vault.claimable(address(usdc), bob), 24e6);
+
+        vm.warp(block.timestamp + 2 hours);
+        vm.prank(carol);
+        safe.approve(txId);
+        _react(_log(address(safe), APPROVED, txId, uint256(uint160(carol)), 0));
+        // carol's next 6 split between alice and bob
+        assertEq(vault.claimable(address(usdc), alice), 45e6);
+        assertEq(vault.claimable(address(usdc), bob), 27e6);
+        assertEq(vault.claimable(address(usdc), carol), 18e6);
+    }
+
+    // ------------------------------------------------------------------ milestones
+
+    function test_Milestone_SlowsTheBleed() public {
+        // 100 USDC, 10%/h, two milestones attested by carol, final task = vote.
+        MeltVault.TaskSpec[] memory ms = new MeltVault.TaskSpec[](2);
+        ms[0] = MeltVault.TaskSpec(block.chainid, address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(keccak256("draft")));
+        ms[1] = MeltVault.TaskSpec(block.chainid, address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(keccak256("review")));
+        vm.prank(alice);
+        uint256 id = vault.createSolo(_terms(100e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, _voteTask(alice), ms);
+
+        vm.warp(block.timestamp + 1 hours + 2 hours); // 20 melted at 10%/h
+        vm.prank(carol);
+        pod.attest(alice, keccak256("draft"));
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(keccak256("draft"))));
+        assertEq(vault.claimable(address(usdc), cause), 20e6);
+
+        vm.warp(block.timestamp + 2 hours); // now 5%/h -> +10
+        vault.settle(id);
+        assertEq(vault.claimable(address(usdc), cause), 30e6);
+
+        _vote(alice);
+        assertEq(vault.claimable(address(usdc), alice), 70e6);
+    }
+
+    function test_Milestone_SelfAttestationIsImpossible() public {
+        vm.prank(alice);
+        vm.expectRevert(ProofOfDone.SelfAttest.selector);
+        pod.attest(alice, keccak256("draft"));
+    }
+
+    // ------------------------------------------------------------------ clock
+
+    function test_Cron_TicksOnlyWhileSomethingIsOpen() public {
+        IReactive.LogRecord memory cron = _log(CRON_SOURCE, CRON10, 0, 0, 0);
+        uint256 before = sys.callbackCount();
+        _react(cron);
+        assertEq(sys.callbackCount(), before, "nothing open, no callback");
+
+        uint256 id = _solo(alice, 20e6, 200);
+        IReactive.LogRecord memory opened = _log(address(vault), OPENED, id, 0, 0);
+        _react(opened);
+        assertEq(reactive.openCount(), 1);
+
+        vm.warp(block.timestamp + 1 hours + 5 hours);
+        _react(cron);
+        assertEq(sys.callbackCount(), before + 1);
+        assertEq(vault.claimable(address(usdc), cause), 2e6, "tick moved 5h of melt");
+    }
+
+    // ------------------------------------------------------------------ invariants
+
+    /// @notice Whatever the timing, a duel never creates or destroys money.
+    function testFuzz_Duel_Conserves(uint32 aLate, uint32 bLate, bool aFirst) public {
+        aLate = uint32(bound(aLate, 0, 10 days));
+        bLate = uint32(bound(bLate, 0, 10 days));
+        (, uint256 a, uint256 b) = _duel(50e6, 500);
+        uint256 deadline = block.timestamp + 1 hours;
+
+        (address p1, uint32 l1, address p2, uint32 l2) = aFirst ? (alice, aLate, bob, bLate) : (bob, bLate, alice, aLate);
+        if (l2 < l1) l2 = l1;
+        vm.warp(deadline + l1);
+        _vote(p1);
+        vm.warp(deadline + l2);
+        _vote(p2);
+        vm.warp(deadline + 11 days);
+        vault.settle(a);
+        vault.settle(b);
+
+        uint256 total = vault.claimable(address(usdc), alice) + vault.claimable(address(usdc), bob)
+            + vault.claimable(address(usdc), cause);
+        assertEq(total, 100e6);
+        assertEq(usdc.balanceOf(address(vault)), 100e6);
+    }
+
+    function testFuzz_Solo_MeltNeverExceedsCap(uint32 late, uint16 rate) public {
+        rate = uint16(bound(rate, 1, 10_000));
+        late = uint32(bound(late, 0, 30 days));
+        uint256 id = _solo(alice, 20e6, rate);
+        vm.warp(block.timestamp + 1 hours + late);
+        vault.settle(id);
+        assertLe(vault.claimable(address(usdc), cause), 10e6);
+        assertEq(
+            vault.claimable(address(usdc), cause) + vault.claimable(address(usdc), alice)
+                + (_status(id) == MeltVault.Status.Open ? 20e6 - vault.meltedNow(id) : 0),
+            20e6
+        );
+    }
+}
