@@ -62,3 +62,16 @@ Order matters: the vault's constructor needs the reactive contract's address, an
 - **Vote tasks** mean "vote on this governor": OpenZeppelin's `VoteCast` does not index the proposal id.
 - **Unverified on live network:** the tests mock Reactive's system contract. Two things to confirm on Lasna first: that `subscribe` works outside the constructor (`setVault`, `addSource`), and that cron events from `0x…fffFfF` reach Omni contracts.
 - **Not audited.** Testnet only.
+
+## Deployed (testnet)
+
+| Contract | Network | Address |
+| --- | --- | --- |
+| MeltReactive | Reactive Lasna | `0xb74c56431c49676466055fF3eDBf952703e93c39` |
+| MeltVault | Base Sepolia | `0xE50f774af75a834d29c1926d0B45fE0697754C5A` |
+| MockGovernor | Base Sepolia | `0xf849f30E1B46F3887995C69C1B3EE546736CCF41` |
+| ProofOfDone | Base Sepolia | `0x704D6Fb0051B84D79440A2A1d313466e5620876A` |
+| MockMultisig | Base Sepolia | `0x2c37CDd1CAbeE17bf28c6775b436D07797b4Ed58` |
+| USDC (Circle) | Base Sepolia | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
+
+Live round trip, proven on these contracts: stake 2 USDC, melt 0.8 over four minutes, vote on the governor, Reactive relays it, the vault completes and refunds 1.2 USDC.

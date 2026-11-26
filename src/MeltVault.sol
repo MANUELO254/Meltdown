@@ -287,7 +287,7 @@ contract MeltVault is AbstractCallback {
     }
 
     /// @notice Pays outstanding callback fees from this contract's ETH balance.
-    function coverDebt() external {
+    function coveruDebt() external {
         _coverDebt();
     }
 

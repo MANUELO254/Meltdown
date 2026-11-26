@@ -9,6 +9,7 @@ import {AbstractCallback} from "reactive-lib/base/AbstractCallback.sol";
 
 import {MeltVault} from "../src/MeltVault.sol";
 import {MeltReactive} from "../src/MeltReactive.sol";
+import {Presets} from "../src/Presets.sol";
 import {ProofOfDone} from "../src/ProofOfDone.sol";
 import {MockGovernor} from "../src/mocks/MockGovernor.sol";
 import {MockMultisig} from "../src/mocks/MockMultisig.sol";
@@ -478,5 +479,117 @@ contract MeltdownTest is Test {
                 + (_status(id) == MeltVault.Status.Open ? 20e6 - vault.meltedNow(id) : 0),
             20e6
         );
+    }
+
+    // ------------------------------------------------------------------ presets
+
+    function _presetSolo(Presets.Kind k, uint128 stake) internal returns (uint256 id, uint64 bleedStart) {
+        uint64 deadline = uint64(block.timestamp + 1 hours);
+        MeltVault.Terms memory t = Presets.terms(k, address(usdc), stake, deadline);
+        bleedStart = deadline + t.grace;
+        MeltVault.TaskSpec[] memory none = new MeltVault.TaskSpec[](0);
+        vm.prank(alice);
+        id = vault.createSolo(t, cause, _voteTask(alice), none);
+    }
+
+    function _checkPreset(Presets.Kind k, uint16 rate, uint32 period, uint32 cap) internal {
+        (uint16 r, uint32 p,) = Presets.params(k);
+        assertEq(r, rate);
+        assertEq(p, period);
+        assertEq(Presets.periodsToCap(k), cap);
+
+        (uint256 id, uint64 bleedStart) = _presetSolo(k, 100e6);
+
+        // nothing melts before the bleed starts
+        vm.warp(bleedStart);
+        assertEq(vault.meltedNow(id), 0);
+
+        // one period in: exactly one step
+        vm.warp(bleedStart + period);
+        assertEq(vault.meltedNow(id), uint256(100e6) * rate / 10_000);
+
+        // the step before the cap is still below it (when the cap is not an exact multiple)
+        vm.warp(bleedStart + uint256(cap - 1) * period);
+        assertLt(vault.meltedNow(id), 50e6 + 1);
+
+        // at the cap period and long after: exactly 50%
+        vm.warp(bleedStart + uint256(cap) * period);
+        assertEq(vault.meltedNow(id), 50e6);
+        vm.warp(bleedStart + uint256(cap + 3) * period);
+        assertEq(vault.meltedNow(id), 50e6);
+    }
+
+    function test_Preset_Urgent() public {
+        _checkPreset(Presets.Kind.Urgent, 200, 1 hours, 25);
+    }
+
+    function test_Preset_Normal() public {
+        _checkPreset(Presets.Kind.Normal, 1_000, 1 days, 5);
+    }
+
+    function test_Preset_Long() public {
+        _checkPreset(Presets.Kind.Long, 1_500, 1 weeks, 4);
+    }
+
+    function test_Preset_Demo() public {
+        _checkPreset(Presets.Kind.Demo, 1_000, 1 minutes, 5);
+    }
+
+    function test_Preset_Long_StepsAre15_30_45_then50() public {
+        (uint256 id, uint64 bleedStart) = _presetSolo(Presets.Kind.Long, 100e6);
+        vm.warp(bleedStart + 1 weeks);
+        assertEq(vault.meltedNow(id), 15e6);
+        vm.warp(bleedStart + 2 weeks);
+        assertEq(vault.meltedNow(id), 30e6);
+        vm.warp(bleedStart + 3 weeks);
+        assertEq(vault.meltedNow(id), 45e6);
+        vm.warp(bleedStart + 4 weeks);
+        assertEq(vault.meltedNow(id), 50e6);
+    }
+
+    /// Every preset stays open long enough to reach its cap, then closes as failed with 50/50 split.
+    function test_Preset_ExpiresAfterReachingCap() public {
+        Presets.Kind[4] memory kinds =
+            [Presets.Kind.Urgent, Presets.Kind.Normal, Presets.Kind.Long, Presets.Kind.Demo];
+        for (uint256 i; i < kinds.length; ++i) {
+            uint256 causeBefore = vault.claimable(address(usdc), cause);
+            uint256 aliceBefore = vault.claimable(address(usdc), alice);
+            (uint256 id, uint64 bleedStart) = _presetSolo(kinds[i], 100e6);
+            (, uint32 period,) = Presets.params(kinds[i]);
+
+            // still open one period after the cap is reached
+            vm.warp(bleedStart + uint256(Presets.periodsToCap(kinds[i])) * period);
+            vault.settle(id);
+            assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+
+            // closed once the expiry passes
+            vm.warp(bleedStart + uint256(Presets.periodsToCap(kinds[i]) + 1) * period + 1);
+            vault.settle(id);
+            assertEq(uint8(_status(id)), uint8(MeltVault.Status.Expired));
+            assertEq(vault.claimable(address(usdc), cause) - causeBefore, 50e6);
+            assertEq(vault.claimable(address(usdc), alice) - aliceBefore, 50e6);
+        }
+    }
+
+    /// Doing the task during the grace period costs nothing.
+    function _checkDoneInGrace(Presets.Kind k) internal {
+        (uint256 id, uint64 bleedStart) = _presetSolo(k, 100e6);
+        vm.warp(bleedStart - 1);
+        _vote(alice);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 100e6);
+        assertEq(vault.claimable(address(usdc), cause), 0);
+    }
+
+    function test_Preset_Urgent_DoneInGraceCostsNothing() public {
+        _checkDoneInGrace(Presets.Kind.Urgent);
+    }
+
+    function test_Preset_Normal_DoneInGraceCostsNothing() public {
+        _checkDoneInGrace(Presets.Kind.Normal);
+    }
+
+    function test_Preset_Long_DoneInGraceCostsNothing() public {
+        _checkDoneInGrace(Presets.Kind.Long);
     }
 }
