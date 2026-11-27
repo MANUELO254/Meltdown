@@ -1,5 +1,5 @@
 import { useAccount, useReadContract, useReadContracts } from "wagmi";
-import { BOND_CAUSE, DUEL_CAUSE, VAULT, pactAbi, vaultAbi } from "../lib/contracts";
+import { BOND_CAUSE, DUEL_CAUSE, PACT_DECLARATIONS, VAULT, pactAbi, pactDeclarationsAbi, vaultAbi } from "../lib/contracts";
 import { toCommitment, type Commitment } from "../lib/melt";
 
 export type PactKind = "duel" | "bond" | "other";
@@ -35,6 +35,8 @@ export type Pact = {
     expiryDelay: number;
   };
   members: Member[];
+  /** Write-your-own pacts: the goal and the neutral referee. null = proved on-chain (vote / sign). */
+  decl: { referee: `0x${string}`; text: string; salt: `0x${string}` } | null;
 };
 
 const same = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -83,7 +85,7 @@ export function usePacts() {
   });
 
   // decode, keep the ones that involve me
-  const decoded: Omit<Pact, "members">[] = [];
+  const decoded: Omit<Pact, "members" | "decl">[] = [];
   const memberLists: { addrs: readonly `0x${string}`[]; ids: readonly bigint[] }[] = [];
   rawPacts?.forEach((r, i) => {
     if (r.status !== "success") return;
@@ -126,8 +128,26 @@ export function usePacts() {
     if (r.status === "success") byId.set(String(commitmentIds[i]), toCommitment(commitmentIds[i], r.result as readonly unknown[]));
   });
 
+  // the goal + referee of write-your-own pacts
+  const { data: rawDecls } = useReadContracts({
+    contracts: decoded.map((p) => ({
+      address: PACT_DECLARATIONS as `0x${string}`,
+      abi: pactDeclarationsAbi,
+      functionName: "declarationOf" as const,
+      args: [p.id] as const,
+    })),
+    query: { enabled: !!PACT_DECLARATIONS && decoded.length > 0, refetchInterval: 15000 },
+  });
+  const declAt = (i: number): Pact["decl"] => {
+    const r = rawDecls?.[i];
+    if (r?.status !== "success") return null;
+    const d = r.result as { creator: string; referee: `0x${string}`; salt: `0x${string}`; text: string };
+    return d.creator && d.creator !== "0x0000000000000000000000000000000000000000" ? { referee: d.referee, text: d.text, salt: d.salt } : null;
+  };
+
   const pacts: Pact[] = decoded.map((p, i) => ({
     ...p,
+    decl: declAt(i),
     members: memberLists[i].addrs.map((a, idx) => {
       const cid = memberLists[i].ids[idx] ?? 0n;
       return { index: idx, address: a, commitmentId: cid, commitment: cid ? byId.get(String(cid)) ?? null : null };

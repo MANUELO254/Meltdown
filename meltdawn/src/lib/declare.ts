@@ -44,3 +44,31 @@ export function clearPending(doer: string, id: string) {
     /* ignore */
   }
 }
+
+/** Same idea for pacts: created (createPact) before the goal is stored (declare). */
+export type PactPending = { pactId: string; referee: `0x${string}`; salt: `0x${string}`; text: string };
+const pkey = (creator: string) => `meltdawn:pactpending:${creator.toLowerCase()}`;
+
+export function loadPactPending(creator?: string): PactPending[] {
+  if (!creator) return [];
+  try {
+    return JSON.parse(localStorage.getItem(pkey(creator)) ?? "[]") as PactPending[];
+  } catch {
+    return [];
+  }
+}
+export function savePactPending(creator: string, p: PactPending) {
+  try {
+    const all = loadPactPending(creator).filter((x) => x.pactId !== p.pactId);
+    localStorage.setItem(pkey(creator), JSON.stringify([...all, p]));
+  } catch {
+    /* ignore */
+  }
+}
+export function clearPactPending(creator: string, pactId: string) {
+  try {
+    localStorage.setItem(pkey(creator), JSON.stringify(loadPactPending(creator).filter((x) => x.pactId !== pactId)));
+  } catch {
+    /* ignore */
+  }
+}

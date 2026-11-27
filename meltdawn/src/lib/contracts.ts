@@ -19,6 +19,9 @@ export const MULTISIG = (env.VITE_MULTISIG ??
 /** Free-text pledges keep their words and watcher here (contracts repo, script 8). Unset = feature off. */
 export const DECLARATIONS = (env.VITE_DECLARATIONS ?? "") as `0x${string}` | "";
 
+/** Write-your-own duels and bonds keep their goal and referee here (contracts repo, script 9). Unset = feature off. */
+export const PACT_DECLARATIONS = (env.VITE_PACT_DECLARATIONS ?? "") as `0x${string}` | "";
+
 /** Melted stake goes here. Must not be the staker. */
 export const SINK = "0x000000000000000000000000000000000000dEaD" as `0x${string}`;
 
@@ -697,4 +700,159 @@ export const proofOfDoneAbi = [
     ],
     outputs: [],
   },
+] as const;
+
+/** PactDeclarations: the goal of a write-your-own duel or bond, and its referee. */
+export const pactDeclarationsAbi = [
+  {
+    "type": "function",
+    "name": "declarationOf",
+    "inputs": [
+      {
+        "name": "pactId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct PactDeclarations.Declaration",
+        "components": [
+          {
+            "name": "creator",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "referee",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "salt",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "declaredAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "text",
+            "type": "string",
+            "internalType": "string"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "declare",
+    "inputs": [
+      {
+        "name": "pactId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "referee",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "memberTaskRef",
+    "inputs": [
+      {
+        "name": "pactId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "member",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "refereeing",
+    "inputs": [
+      {
+        "name": "referee",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      }
+    ],
+    "stateMutability": "view"
+  }
+] as const;
+
+export const pactCreatedAbi = [
+  {
+    "type": "event",
+    "name": "PactCreated",
+    "inputs": [
+      {
+        "name": "pactId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "creator",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "size",
+        "type": "uint8",
+        "indexed": false,
+        "internalType": "uint8"
+      },
+      {
+        "name": "cause",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  }
 ] as const;

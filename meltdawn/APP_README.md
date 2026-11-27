@@ -86,3 +86,19 @@ Setup, once:
     VITE_DECLARATIONS=0x…printed address…
 
 No Reactive wiring is needed: Reactive already watches ProofOfDone (script 3).
+
+## Write-your-own duels and bonds
+
+A duel or bond can be about anything: "whoever finishes chapter 3 first", "everyone
+submits their quarterly report". The creator names a referee outside the pact (members
+can't judge each other fairly: confirming someone gives away your share of the melt).
+Each member's task is ProofOfDone's `Done(member, referee, fingerprint)`, with a
+fingerprint per member, so confirming one person can't close another's stake. The
+referee confirms people one by one on the Watching tab.
+
+Setup, once:
+
+    # contracts repo
+    forge script script/9_DeployPactDeclarations.s.sol --rpc-url base_sepolia --broadcast
+    # frontend .env.local
+    VITE_PACT_DECLARATIONS=0x…printed address…

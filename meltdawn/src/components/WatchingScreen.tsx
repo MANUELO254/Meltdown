@@ -1,5 +1,6 @@
 import { useAccount, useReadContract, useReadContracts } from "wagmi";
-import { DECLARATIONS, PROOF_OF_DONE, VAULT, declarationsAbi, proofOfDoneAbi, vaultAbi } from "../lib/contracts";
+import { DECLARATIONS, PACT_DECLARATIONS, PROOF_OF_DONE, VAULT, declarationsAbi, pactAbi, pactDeclarationsAbi, proofOfDoneAbi, vaultAbi } from "../lib/contracts";
+import { taskRef } from "../lib/declare";
 import { cap, countdown, fmtUsdc, melted, shortAddr, toCommitment, type Commitment } from "../lib/melt";
 import { useNow } from "../hooks/useCommitments";
 import { useTx } from "../hooks/useTx";
@@ -90,6 +91,132 @@ export function WatchCard({ id, d, c, now, i }: { id: bigint; d: Decl; c: Commit
   );
 }
 
+
+// ------------------------------------------------------------------ pacts you referee
+
+type PactDecl = { creator: `0x${string}`; referee: `0x${string}`; salt: `0x${string}`; text: string };
+
+export function MemberLine({ member, c, now, text, salt }: { member: `0x${string}`; c: Commitment | null; now: bigint; text: string; salt: `0x${string}` }) {
+  const tx = useTx();
+  const gone = c ? melted(c, now) : 0n;
+  const open = !!c && c.status === 1 && now < c.expiry;
+  const label = !c
+    ? "hasn’t staked yet"
+    : c.status === 2
+      ? `confirmed · kept ${fmtUsdc(c.stake - c.meltedPaid)}`
+      : c.status === 3 || (c.status === 1 && now >= c.expiry)
+        ? `never confirmed · ${fmtUsdc(c.status === 3 ? c.meltedPaid : gone)} melted`
+        : c.status === 4
+          ? "refunded"
+          : now < c.bleedStart
+            ? `due in ${countdown(Number(c.bleedStart - now))}`
+            : `melting · ${fmtUsdc(gone)} gone`;
+  return (
+    <div className="ref-line">
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontWeight: 600 }}>{shortAddr(member)}</div>
+        <div className="muted" style={{ fontSize: 13 }}>{label}</div>
+        {tx.err && <div className="err" style={{ marginTop: 6 }}>{tx.err}</div>}
+      </div>
+      {c?.status === 2 ? (
+        <span className="stampmark" style={{ position: "static", fontSize: 15 }}>DONE</span>
+      ) : open ? (
+        tx.done ? (
+          <span className="okmsg" style={{ padding: "8px 12px", fontSize: 13 }}>Confirmed. Relaying…</span>
+        ) : (
+          <button
+            className="cta"
+            style={{ width: "auto", padding: "12px 20px", fontSize: 15, boxShadow: "0 5px 0 var(--accent-deep)" }}
+            disabled={!!tx.busy}
+            onClick={() =>
+              tx.run("Confirm in your wallet…", async () => {
+                await tx.send({ address: PROOF_OF_DONE, abi: proofOfDoneAbi, functionName: "attest", args: [member, taskRef(member, text, salt)] });
+                return "ok";
+              })
+            }
+          >
+            {tx.busy ?? "Yes, they did it"}
+          </button>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+function RefereeSection({ now }: { now: bigint }) {
+  const { address } = useAccount();
+  const on = !!PACT_DECLARATIONS;
+  const { data: ids } = useReadContract({
+    address: PACT_DECLARATIONS as `0x${string}`,
+    abi: pactDeclarationsAbi,
+    functionName: "refereeing",
+    args: address ? [address] : undefined,
+    query: { enabled: on && !!address, refetchInterval: 10000 },
+  });
+  const list = [...(ids ?? [])].reverse();
+  const { data: pacts } = useReadContracts({
+    contracts: list.map((id) => ({ address: VAULT, abi: pactAbi, functionName: "pact" as const, args: [id] as const })),
+    query: { enabled: list.length > 0, refetchInterval: 8000 },
+  });
+  const { data: decls } = useReadContracts({
+    contracts: list.map((id) => ({ address: PACT_DECLARATIONS as `0x${string}`, abi: pactDeclarationsAbi, functionName: "declarationOf" as const, args: [id] as const })),
+    query: { enabled: on && list.length > 0 },
+  });
+  type Raw = readonly [{ size: number; cause: string; terms: { stake: bigint } }, readonly `0x${string}`[], readonly bigint[]];
+  const rows = list
+    .map((id, i) => {
+      const pr = pacts?.[i];
+      const dr = decls?.[i];
+      if (pr?.status !== "success" || dr?.status !== "success") return null;
+      const [pp, members, cids] = pr.result as unknown as Raw;
+      return { id, pp, members, cids: cids.map((x) => BigInt(x)), d: dr.result as unknown as PactDecl };
+    })
+    .filter((r) => r !== null);
+
+  const allIds = rows.flatMap((r) => r.cids.filter((x) => x !== 0n));
+  const { data: comms } = useReadContracts({
+    contracts: allIds.map((id) => ({ address: VAULT, abi: vaultAbi, functionName: "commitments" as const, args: [id] as const })),
+    query: { enabled: allIds.length > 0, refetchInterval: 8000 },
+  });
+  const byId = new Map<string, Commitment>();
+  comms?.forEach((r, i) => {
+    if (r.status === "success") byId.set(String(allIds[i]), toCommitment(allIds[i], r.result as readonly unknown[]));
+  });
+
+  if (!on || rows.length === 0) return null;
+  return (
+    <>
+      <div className="eyebrow" style={{ textAlign: "center", marginTop: 10 }}>YOU’RE REFEREEING</div>
+      {rows.map((r, i) => {
+        const isDuel = r.pp.cause.toLowerCase() === "0x000000000000000000000000000000000000dead";
+        return (
+          <article key={String(r.id)} className="paper watch-card ref-card rise" style={{ animationDelay: `${0.08 * i}s`, rotate: `${i % 2 ? 0.6 : -0.6}deg` }}>
+            <svg className="grain" style={{ opacity: 0.5 }} aria-hidden="true">
+              <rect width="100%" height="100%" filter="url(#grain)" />
+            </svg>
+            <div className="watch-body">
+              <div className="eyebrow" style={{ letterSpacing: ".14em" }}>
+                {isDuel ? "DUEL" : "SIGNER BOND"} Nº {String(r.id).padStart(3, "0")} · {r.members.length} PEOPLE · {fmtUsdc(BigInt(r.pp.terms.stake))} USDC EACH
+              </div>
+              <blockquote className="serif watch-quote" style={{ fontSize: 28 }}>
+                {isDuel ? "Whoever " : "Everyone "}“{r.d.text}”{isDuel ? " first" : ""}
+              </blockquote>
+              <div className="muted" style={{ fontSize: 14 }}>
+                {isDuel ? "Confirm whoever finishes first; the other’s melt goes to them." : "Confirm each person who did it; the late ones’ melt is shared among them."} If someone didn’t, do nothing.
+              </div>
+              <div style={{ marginTop: 4 }}>
+                {r.members.map((m, k) => (
+                  <MemberLine key={m} member={m} c={r.cids[k] ? byId.get(String(r.cids[k])) ?? null : null} now={now} text={r.d.text} salt={r.d.salt} />
+                ))}
+              </div>
+            </div>
+          </article>
+        );
+      })}
+    </>
+  );
+}
+
 export function WatchingScreen() {
   const { address } = useAccount();
   const now = useNow();
@@ -136,7 +263,7 @@ export function WatchingScreen() {
         </p>
       </div>
 
-      {!on ? (
+      {!on && !PACT_DECLARATIONS ? (
         <div className="err">Watching needs the Declarations contract. Deploy it (contracts repo, script 8) and set VITE_DECLARATIONS.</div>
       ) : !address ? (
         <div className="muted" style={{ textAlign: "center" }}>Connect the wallet you were named with.</div>
@@ -144,13 +271,15 @@ export function WatchingScreen() {
         <div className="muted" style={{ textAlign: "center" }}>Reading…</div>
       ) : rows.length === 0 && list.length === 0 ? (
         <div className="muted" style={{ textAlign: "center", fontSize: 16 }}>
-          Nobody has named you as their watcher yet. When someone does, their pledge appears here.
+          Nobody has named you as their watcher on a solo pledge yet. When someone does, it appears here.
         </div>
       ) : null}
 
       {active.map((r, i) => (
         <WatchCard key={String(r.id)} id={r.id} d={r.d} c={r.c} now={now} i={i} />
       ))}
+
+      <RefereeSection now={now} />
 
       {past.length > 0 && (
         <>

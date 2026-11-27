@@ -11,6 +11,7 @@ import {MeltVault} from "../src/MeltVault.sol";
 import {MeltReactive} from "../src/MeltReactive.sol";
 import {Presets} from "../src/Presets.sol";
 import {Declarations} from "../src/Declarations.sol";
+import {PactDeclarations} from "../src/PactDeclarations.sol";
 import {ProofOfDone} from "../src/ProofOfDone.sol";
 import {MockGovernor} from "../src/mocks/MockGovernor.sol";
 import {MockMultisig} from "../src/mocks/MockMultisig.sol";
@@ -677,5 +678,96 @@ contract MeltdownTest is Test {
         vm.expectRevert(Declarations.BadText.selector);
         d.declare(id2, carol, bytes32(0), string(new bytes(281)));
         vm.stopPrank();
+    }
+
+    // ------------------------------------------------------------------ write-your-own pacts (neutral referee)
+
+    function _ownDuel(string memory text, bytes32 salt)
+        internal
+        returns (uint256 pactId, uint256 a, uint256 b, PactDeclarations pd)
+    {
+        pd = new PactDeclarations(vault);
+        address[] memory members = new address[](2);
+        members[0] = alice;
+        members[1] = bob;
+        MeltVault.TaskSpec[] memory tasks = new MeltVault.TaskSpec[](2);
+        for (uint256 i; i < 2; ++i) {
+            tasks[i] = MeltVault.TaskSpec(
+                block.chainid, address(pod), DONE, uint256(uint160(members[i])), uint256(uint160(carol)), uint256(pd.taskRef(members[i], text, salt))
+            );
+        }
+        vm.prank(alice);
+        pactId = vault.createPact(_terms(100e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, members, tasks);
+        vm.prank(alice);
+        pd.declare(pactId, carol, salt, text);
+        vm.prank(alice);
+        a = vault.joinPact(pactId, 0);
+        vm.prank(bob);
+        b = vault.joinPact(pactId, 1);
+    }
+
+    function _referee(PactDeclarations pd, uint256 pactId, address member) internal {
+        bytes32 ref = pd.memberTaskRef(pactId, member);
+        vm.prank(carol);
+        pod.attest(member, ref);
+        _react(_log(address(pod), DONE, uint256(uint160(member)), uint256(uint160(carol)), uint256(ref)));
+    }
+
+    function test_PactRef_RefereeDecidesTheDuel() public {
+        (uint256 pactId, uint256 a, uint256 b, PactDeclarations pd) = _ownDuel("Finish chapter 3", bytes32(uint256(5)));
+        assertEq(pd.declarationOf(pactId).text, "Finish chapter 3");
+        assertEq(pd.refereeing(carol)[0], pactId);
+
+        vm.warp(block.timestamp + 1 hours + 2 hours); // both melting, 20 each into the pot
+        _referee(pd, pactId, bob);
+        assertEq(uint8(_status(b)), uint8(MeltVault.Status.Done));
+        assertEq(uint8(_status(a)), uint8(MeltVault.Status.Open));
+        // bob: his own 80 back + the pot (his 20 and alice's 20)
+        assertEq(vault.claimable(address(usdc), bob), 80e6 + 40e6);
+    }
+
+    function test_PactRef_OneMembersConfirmationCantCloseAnother() public {
+        (, uint256 a, uint256 b, PactDeclarations pd) = _ownDuel("Finish chapter 3", bytes32(uint256(5)));
+        bytes32 bobRef = pd.memberTaskRef(1, bob);
+        // carol confirms bob's fingerprint but names alice: matches nobody
+        vm.prank(carol);
+        pod.attest(alice, bobRef);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(bobRef)));
+        assertEq(uint8(_status(a)), uint8(MeltVault.Status.Open));
+        assertEq(uint8(_status(b)), uint8(MeltVault.Status.Open));
+    }
+
+    function test_PactRef_DeclareRules() public {
+        PactDeclarations pd = new PactDeclarations(vault);
+        address[] memory members = new address[](2);
+        members[0] = alice;
+        members[1] = bob;
+        MeltVault.TaskSpec[] memory tasks = new MeltVault.TaskSpec[](2);
+        tasks[0] = _voteTask(alice);
+        tasks[1] = _voteTask(bob);
+        vm.prank(alice);
+        uint256 pactId = vault.createPact(_terms(10e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, members, tasks);
+
+        vm.prank(bob);
+        vm.expectRevert(PactDeclarations.NotYourPact.selector);
+        pd.declare(pactId, carol, bytes32(0), "Not my pact");
+
+        vm.startPrank(alice);
+        vm.expectRevert(PactDeclarations.BadReferee.selector);
+        pd.declare(pactId, bob, bytes32(0), "A member can't referee");
+        vm.expectRevert(PactDeclarations.BadReferee.selector);
+        pd.declare(pactId, alice, bytes32(0), "Nor can the creator");
+        vm.expectRevert(PactDeclarations.BadText.selector);
+        pd.declare(pactId, carol, bytes32(0), "");
+        pd.declare(pactId, carol, bytes32(0), "Finish chapter 3");
+        vm.expectRevert(PactDeclarations.AlreadyDeclared.selector);
+        pd.declare(pactId, carol, bytes32(0), "Something easier");
+        vm.stopPrank();
+    }
+
+    function test_PactRef_SameFingerprintAsSoloPledges() public {
+        PactDeclarations pd = new PactDeclarations(vault);
+        Declarations d = new Declarations(address(vault));
+        assertEq(pd.taskRef(alice, "Run 5 km", bytes32(uint256(3))), d.taskRef(alice, "Run 5 km", bytes32(uint256(3))));
     }
 }

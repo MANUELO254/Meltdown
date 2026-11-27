@@ -5,7 +5,7 @@ import { usePacts, myIndex, type Member, type Pact } from "../hooks/usePacts";
 import { useTx } from "../hooks/useTx";
 import { MULTISIG } from "../lib/contracts";
 import { countdown, fmtUsdc, melted, shortAddr } from "../lib/melt";
-import { ClaimBar, InviteLink, PactForm, PactPicker } from "./PactKit";
+import { ClaimBar, FinishPactSetup, InviteLink, PactForm, PactPicker, RefereeWait } from "./PactKit";
 
 type Mark = "empty" | "waiting" | "melting" | "signed" | "lapsed" | "refunded";
 
@@ -49,16 +49,16 @@ function MeltingSeal({ dry }: { dry?: boolean }) {
   );
 }
 
-function Row({ m, i, now, you }: { m: Member; i: number; now: bigint; you: boolean }) {
+function Row({ m, i, now, you, refereed }: { m: Member; i: number; now: bigint; you: boolean; refereed: boolean }) {
   const k = markOf(m, now);
   const c = m.commitment;
   const lost = c ? melted(c, now) : 0n;
   const note = {
     empty: "hasn’t staked yet",
-    waiting: "staked · waiting for the signature",
-    melting: `not signed · melting · −${fmtUsdc(lost)}`,
+    waiting: refereed ? "staked · waiting for the referee" : "staked · waiting for the signature",
+    melting: `${refereed ? "not confirmed" : "not signed"} · melting · −${fmtUsdc(lost)}`,
     signed: "",
-    lapsed: `never signed · −${fmtUsdc(lost)}`,
+    lapsed: `${refereed ? "never confirmed" : "never signed"} · −${fmtUsdc(lost)}`,
     refunded: "refunded",
   }[k];
   return (
@@ -117,6 +117,8 @@ export function BondView({ p, now }: { p: Pact; now: bigint }) {
           {tx.busy ?? "Out of time · close it out"}
         </button>
       );
+    } else if (mc && mc.status === 1 && !forming && p.decl) {
+      action = <RefereeWait referee={p.decl.referee} who="you" />;
     } else if (mc && mc.status === 1 && !forming) {
       action = (
         <button className="cta" disabled={!!tx.busy} onClick={() => tx.sign()}>
@@ -136,8 +138,19 @@ export function BondView({ p, now }: { p: Pact; now: bigint }) {
           <div className="eyebrow" style={{ letterSpacing: ".16em" }}>
             SIGNER BOND Nº {String(p.id).padStart(3, "0")} · {p.size} SIGNERS · {fmtUsdc(p.terms.stake)} USDC EACH
           </div>
-          <div className="serif" style={{ marginTop: 12, fontSize: 34, lineHeight: 1.15, fontWeight: 700 }}>
-            Release the <em style={{ fontWeight: 500 }}>grants funds</em>
+          <div className="serif" style={{ marginTop: 12, fontSize: p.decl && p.decl.text.length > 40 ? 28 : 34, lineHeight: 1.15, fontWeight: 700, overflowWrap: "anywhere" }}>
+            {p.decl ? (
+              <>
+                Everyone <em style={{ fontWeight: 500 }}>{p.decl.text}</em>
+              </>
+            ) : (
+              <>
+                Everyone <em style={{ fontWeight: 500 }}>signs the multisig</em>
+              </>
+            )}
+          </div>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+            {p.decl ? `Judged by ${shortAddr(p.decl.referee)}, who isn’t in the bond.` : "Proved on-chain: each signature is the proof."}
           </div>
           <div className="muted" style={{ fontSize: 14, marginTop: 6 }}>
             {cancelled
@@ -145,13 +158,15 @@ export function BondView({ p, now }: { p: Pact; now: bigint }) {
               : forming
                 ? `Everyone must stake within ${countdown(Number(p.terms.deadline - now))}.`
                 : now < bleed
-                  ? `Sign within ${countdown(Number(bleed - now))} and nothing melts.`
-                  : "Signing time is up. Unsigned seals are melting."}
+                  ? `${p.decl ? "Get it done" : "Sign"} within ${countdown(Number(bleed - now))} and nothing melts.`
+                  : p.decl
+                    ? "Time is up. Unconfirmed seals are melting."
+                    : "Signing time is up. Unsigned seals are melting."}
           </div>
         </div>
         <div style={{ position: "relative", marginTop: 18 }}>
           {p.members.map((m, i) => (
-            <Row key={m.address} m={m} i={i} now={now} you={m.address.toLowerCase() === address?.toLowerCase()} />
+            <Row key={m.address} m={m} i={i} now={now} you={m.address.toLowerCase() === address?.toLowerCase()} refereed={!!p.decl} />
           ))}
         </div>
       </section>
@@ -162,12 +177,14 @@ export function BondView({ p, now }: { p: Pact; now: bigint }) {
             {signed}
             <span style={{ fontSize: 40, color: "var(--faint)", fontWeight: 500 }}> / {p.size}</span>
           </div>
-          <div className="muted" style={{ fontSize: 15, marginTop: 6 }}>seals pressed</div>
+          <div className="muted" style={{ fontSize: 15, marginTop: 6 }}>{p.decl ? "confirmed" : "seals pressed"}</div>
         </div>
         <div style={{ height: 1, background: "var(--line)" }} />
         <div>
           <div className="muted" style={{ fontSize: 15 }}>
-            {signed > 0 ? "What late signers melt is split among those who signed." : "Whatever melts goes to the first to sign."}
+            {signed > 0
+              ? `What the late ones melt is split among those who ${p.decl ? "finished" : "signed"}.`
+              : `Whatever melts goes to the first to ${p.decl ? "be confirmed" : "sign"}.`}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 10 }}>
             {anyMelting && (
@@ -187,8 +204,9 @@ export function BondView({ p, now }: { p: Pact; now: bigint }) {
         {tx.err && <div className="err">{tx.err}</div>}
         {tx.done && <div className="okmsg">{tx.done}</div>}
         {action}
+        {!p.decl && p.creator.toLowerCase() === address?.toLowerCase() && <FinishPactSetup pactId={p.id} />}
         {forming && <InviteLink tab="bond" pactId={p.id} />}
-        <div className="muted" style={{ fontSize: 12 }}>Signatures happen on multisig {shortAddr(MULTISIG)}.</div>
+        {!p.decl && <div className="muted" style={{ fontSize: 12 }}>Signatures happen on multisig {shortAddr(MULTISIG)}.</div>}
       </aside>
     </div>
   );

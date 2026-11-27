@@ -4,7 +4,7 @@ import { useNow } from "../hooks/useCommitments";
 import { usePacts, myIndex, type Member, type Pact } from "../hooks/usePacts";
 import { useTx } from "../hooks/useTx";
 import { cap, countdown, fmtUsdc, melted, shortAddr } from "../lib/melt";
-import { ClaimBar, InviteLink, PactForm, PactPicker } from "./PactKit";
+import { ClaimBar, FinishPactSetup, InviteLink, PactForm, PactPicker, RefereeWait } from "./PactKit";
 
 type Heat = "empty" | "warming" | "melting" | "floor" | "done" | "expired" | "cancelled";
 
@@ -198,7 +198,9 @@ export function DuelView({ p, now }: { p: Pact; now: bigint }) {
     ? "Nothing melted. Every stake went back."
     : winner
       ? `goes to ${name(winner) === "You" ? "you" : name(winner)}`
-      : "goes to whoever votes first";
+      : p.decl
+        ? "goes to whoever the referee confirms first"
+        : "goes to whoever votes first";
 
   const mc = me.commitment;
   let action: React.ReactNode = null;
@@ -221,6 +223,8 @@ export function DuelView({ p, now }: { p: Pact; now: bigint }) {
           {tx.busy ?? "Out of time · close it out"}
         </button>
       );
+    } else if (mc && mc.status === 1 && !forming && p.decl) {
+      action = <RefereeWait referee={p.decl.referee} who="you" />;
     } else if (mc && mc.status === 1 && !forming) {
       action = (
         <button className="cta" disabled={!!tx.busy} onClick={() => tx.vote()}>
@@ -240,6 +244,15 @@ export function DuelView({ p, now }: { p: Pact; now: bigint }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, width: "100%" }}>
       <h1 className="serif duel-h">{headline}</h1>
+      <div className="pact-goal">
+        {p.decl ? (
+          <>
+            The race: whoever <b style={{ color: "var(--ink)" }}>{p.decl.text}</b> first · judged by {shortAddr(p.decl.referee)}
+          </>
+        ) : (
+          <>The race: whoever votes on the proposal first · proved on-chain</>
+        )}
+      </div>
       {sub && <div className="muted" style={{ fontSize: 16 }}>{sub}</div>}
 
       <HeatLamps a={me} b={them} now={now} crucible={crucible} />
@@ -277,6 +290,7 @@ export function DuelView({ p, now }: { p: Pact; now: bigint }) {
         {tx.err && <div className="err">{tx.err}</div>}
         {tx.done && <div className="okmsg">{tx.done}</div>}
         {action}
+        {!p.decl && p.creator.toLowerCase() === address?.toLowerCase() && <FinishPactSetup pactId={p.id} />}
         {forming && (them.commitment === null || me.commitment === null) && <InviteLink tab="duel" pactId={p.id} />}
       </div>
     </div>
