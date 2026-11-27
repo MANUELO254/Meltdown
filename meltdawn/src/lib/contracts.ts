@@ -16,6 +16,9 @@ export const PROOF_OF_DONE = (env.VITE_PROOF_OF_DONE ??
 export const MULTISIG = (env.VITE_MULTISIG ??
   "0x2c37CDd1CAbeE17bf28c6775b436D07797b4Ed58") as `0x${string}`;
 
+/** Free-text pledges keep their words and watcher here (contracts repo, script 8). Unset = feature off. */
+export const DECLARATIONS = (env.VITE_DECLARATIONS ?? "") as `0x${string}` | "";
+
 /** Melted stake goes here. Must not be the staker. */
 export const SINK = "0x000000000000000000000000000000000000dEaD" as `0x${string}`;
 
@@ -504,4 +507,194 @@ export const multisigAbi = [
   { type: "function", name: "executed", stateMutability: "view", inputs: [{ name: "", type: "uint256" }], outputs: [{ name: "", type: "bool" }] },
   { type: "function", name: "propose", stateMutability: "nonpayable", inputs: [{ name: "description", type: "string" }], outputs: [{ name: "txId", type: "uint256" }] },
   { type: "function", name: "approve", stateMutability: "nonpayable", inputs: [{ name: "txId", type: "uint256" }], outputs: [] },
+] as const;
+
+/** Declarations: the words of a free-text pledge and its watcher. */
+export const declarationsAbi = [
+  {
+    "type": "function",
+    "name": "declarationOf",
+    "inputs": [
+      {
+        "name": "commitmentId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct Declarations.Declaration",
+        "components": [
+          {
+            "name": "doer",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "watcher",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "taskRef",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "salt",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "declaredAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "text",
+            "type": "string",
+            "internalType": "string"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "declare",
+    "inputs": [
+      {
+        "name": "commitmentId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "watcher",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "taskRef",
+    "inputs": [
+      {
+        "name": "doer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "salt",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "watching",
+    "inputs": [
+      {
+        "name": "watcher",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      }
+    ],
+    "stateMutability": "view"
+  }
+] as const;
+
+export const commitmentCreatedAbi = [
+  {
+    "type": "event",
+    "name": "CommitmentCreated",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "owner",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "pactId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "token",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "stake",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "deadline",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  }
+] as const;
+
+export const proofOfDoneAbi = [
+  {
+    type: "function",
+    name: "attest",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "doer", type: "address" },
+      { name: "taskRef", type: "bytes32" },
+    ],
+    outputs: [],
+  },
 ] as const;

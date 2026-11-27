@@ -2,11 +2,12 @@ import { useAccount, useConnect, useDisconnect, useReadContract, useSwitchChain 
 import { CHAIN_ID, USDC, erc20Abi } from "../lib/contracts";
 import { fmtUsdc, shortAddr } from "../lib/melt";
 
-export type Tab = "create" | "commitments" | "duel" | "bond";
+export type Tab = "create" | "commitments" | "watching" | "duel" | "bond";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "create", label: "Create" },
   { id: "commitments", label: "Commitments" },
+  { id: "watching", label: "Watching" },
   { id: "duel", label: "Duel" },
   { id: "bond", label: "Signer bond" },
 ];

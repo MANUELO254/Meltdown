@@ -66,3 +66,23 @@ signers are throwaway keys, so deploy one with your own signers first:
     VITE_MULTISIG=0x…printed address…
 
 Restart `npm run dev` after editing .env.local.
+
+## Write-your-own pledges and watchers
+
+On Create, "Write my own" lets you pledge anything ("finish chapter 3") and name a
+watcher's address. Sealing takes three wallet steps: approve USDC, seal, then save
+your words to the Declarations contract so your watcher can see them.
+
+The task is ProofOfDone's `Done(you, watcher, fingerprint)`, where the fingerprint is
+`keccak256(abi.encode(you, keccak256(words), salt))`. Only your watcher confirming
+your exact words counts. You can't confirm your own, and the words can't change after
+sealing. Your watcher opens the **Watching** tab and presses "Yes, they did it".
+
+Setup, once:
+
+    # contracts repo
+    forge script script/8_DeployDeclarations.s.sol --rpc-url base_sepolia --broadcast
+    # frontend .env.local
+    VITE_DECLARATIONS=0x…printed address…
+
+No Reactive wiring is needed: Reactive already watches ProofOfDone (script 3).

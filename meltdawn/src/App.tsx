@@ -5,6 +5,7 @@ import { CommitmentsScreen } from "./components/CommitmentsScreen";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DuelScreen } from "./components/DuelScreen";
 import { BondScreen } from "./components/BondScreen";
+import { WatchingScreen } from "./components/WatchingScreen";
 
 /** Shared SVG pieces: paper grain, the lava metaball filter, and gradients. */
 export function Defs() {
@@ -69,6 +70,11 @@ export function Defs() {
           <feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9" result="g" />
           <feComposite in="SourceGraphic" in2="g" operator="atop" />
         </filter>
+        <radialGradient id="amberWax" cx="36%" cy="30%" r="75%">
+          <stop offset="0" stopColor="#F6C878" />
+          <stop offset=".45" stopColor="#B7791F" />
+          <stop offset="1" stopColor="#6B3F06" />
+        </radialGradient>
         <radialGradient id="plumWax" cx="36%" cy="30%" r="75%">
           <stop offset="0" stopColor="#D68AB2" />
           <stop offset=".45" stopColor="#9B3D6E" />
@@ -84,7 +90,7 @@ export function Defs() {
   );
 }
 
-const TABS: Tab[] = ["create", "commitments", "duel", "bond"];
+const TABS: Tab[] = ["create", "commitments", "watching", "duel", "bond"];
 
 /** Invite links look like ?tab=duel&pact=4, so a second wallet lands on the right pact. */
 function fromUrl(): { tab: Tab; pact: bigint | null } {
@@ -118,6 +124,8 @@ export default function App() {
           <CreateScreen onDone={() => setTab("commitments")} />
         ) : tab === "commitments" ? (
           <CommitmentsScreen onCreate={() => setTab("create")} />
+        ) : tab === "watching" ? (
+          <WatchingScreen />
         ) : tab === "duel" ? (
           <DuelScreen initialPact={pact} />
         ) : (

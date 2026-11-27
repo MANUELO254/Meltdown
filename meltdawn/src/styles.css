@@ -1744,3 +1744,172 @@ a.link {
     transform: translateX(6px);
   }
 }
+
+/* ============================================================ free-text pledges */
+.pledge {
+  position: relative;
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 34px;
+  line-height: 1.32;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.pledge-input {
+  font: inherit;
+  font-style: italic;
+  font-weight: 700;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px dashed #8dbf94;
+  padding: 0 2px;
+  resize: none;
+  width: 100%;
+  outline: none;
+}
+.pledge-input::placeholder {
+  color: rgba(46, 125, 79, 0.35);
+}
+.pledge-input:focus {
+  border-bottom-style: solid;
+}
+.pledge-input:disabled,
+.watcher-input:disabled {
+  color: var(--accent);
+  opacity: 1;
+  border-bottom-color: transparent;
+}
+.pledge-fixed {
+  font-weight: 700;
+  color: var(--accent);
+}
+.pledge-judge {
+  font-size: 26px;
+}
+.watcher-input {
+  font-family: var(--mono);
+  font-size: 14px;
+  width: 400px;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-bottom: 2px dashed #c9b57a;
+  background: linear-gradient(transparent 64%, #f6e3a8 64%);
+  color: var(--ink);
+  vertical-align: middle;
+}
+.watcher-input:focus {
+  outline: none;
+  border-bottom-style: solid;
+}
+.whatpicks {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+.pledge-hints {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--faint);
+}
+.pledge-hints .bad {
+  color: var(--clay-deep);
+  font-weight: 600;
+}
+.token:disabled {
+  cursor: default;
+}
+.locking-in {
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.locking-in q {
+  font-size: 17px;
+  font-style: italic;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.pledge-title {
+  margin: 14px 0 0;
+  line-height: 1.12;
+  font-weight: 700;
+  font-style: italic;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.waiting {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--accent-soft);
+  border-radius: 22px;
+  padding: 18px 22px;
+}
+
+/* ============================================================ watching */
+.theme-watching {
+  --accent: #a35c12;
+  --accent-deep: #7a420b;
+  --accent-soft: #f6e6cf;
+}
+.theme-watching.app {
+  background: radial-gradient(ellipse 70% 55% at 50% 40%, #f9eddb, #f1e7d3 60%, #e9dfc8);
+}
+.watch-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 20px;
+  padding: 30px 34px 32px;
+}
+.watch-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.watch-quote {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.2;
+  font-weight: 700;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+.watch-seal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+}
+.waxmelt.watch {
+  position: relative;
+  left: 0;
+  top: 0;
+  width: 80px;
+  height: 120px;
+}
+.waxmelt.watch .waxblob {
+  background: radial-gradient(ellipse at 38% 30%, #f6c878, #b7791f 55%, #6b3f06);
+}
+.waxmelt.watch .waxrun {
+  background: linear-gradient(90deg, #b7791f, #e3a24a);
+}
+.waxmelt.watch .waxdrop {
+  background: #b7791f;
+}

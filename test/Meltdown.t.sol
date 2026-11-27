@@ -10,6 +10,7 @@ import {AbstractCallback} from "reactive-lib/base/AbstractCallback.sol";
 import {MeltVault} from "../src/MeltVault.sol";
 import {MeltReactive} from "../src/MeltReactive.sol";
 import {Presets} from "../src/Presets.sol";
+import {Declarations} from "../src/Declarations.sol";
 import {ProofOfDone} from "../src/ProofOfDone.sol";
 import {MockGovernor} from "../src/mocks/MockGovernor.sol";
 import {MockMultisig} from "../src/mocks/MockMultisig.sol";
@@ -591,5 +592,90 @@ contract MeltdownTest is Test {
 
     function test_Preset_Long_DoneInGraceCostsNothing() public {
         _checkDoneInGrace(Presets.Kind.Long);
+    }
+
+    // ------------------------------------------------------------------ watchers (free-text pledges)
+
+    function _freeText(address who, address watcher, string memory text, bytes32 salt)
+        internal
+        returns (uint256 id, Declarations d, bytes32 ref)
+    {
+        d = new Declarations(address(vault));
+        ref = d.taskRef(who, text, salt);
+        MeltVault.TaskSpec memory task =
+            MeltVault.TaskSpec(block.chainid, address(pod), DONE, uint256(uint160(who)), uint256(uint160(watcher)), uint256(ref));
+        MeltVault.TaskSpec[] memory none = new MeltVault.TaskSpec[](0);
+        vm.prank(who);
+        id = vault.createSolo(_terms(100e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, task, none);
+        vm.prank(who);
+        d.declare(id, watcher, salt, text);
+    }
+
+    function test_Watcher_ConfirmationStopsTheMelt() public {
+        (uint256 id, Declarations d, bytes32 ref) = _freeText(alice, carol, "Finish chapter 3", bytes32(uint256(7)));
+
+        Declarations.Declaration memory dec = d.declarationOf(id);
+        assertEq(dec.doer, alice);
+        assertEq(dec.watcher, carol);
+        assertEq(dec.taskRef, ref);
+        assertEq(dec.text, "Finish chapter 3");
+        assertEq(d.watching(carol).length, 1);
+        assertEq(d.watching(carol)[0], id);
+
+        vm.warp(block.timestamp + 1 hours + 2 hours); // past the deadline (no grace here): two periods melted
+        vm.prank(carol);
+        pod.attest(alice, ref);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(ref)));
+
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 80e6);
+        assertEq(vault.claimable(address(usdc), cause), 20e6);
+    }
+
+    function test_Watcher_SomeoneElsesConfirmationDoesNothing() public {
+        (uint256 id,, bytes32 ref) = _freeText(alice, carol, "Finish chapter 3", bytes32(uint256(7)));
+        vm.prank(bob);
+        pod.attest(alice, ref);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(bob)), uint256(ref)));
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+    }
+
+    function test_Watcher_ConfirmingOtherWordsDoesNothing() public {
+        (uint256 id, Declarations d,) = _freeText(alice, carol, "Finish chapter 3", bytes32(uint256(7)));
+        bytes32 other = d.taskRef(alice, "Finish chapter 1", bytes32(uint256(7)));
+        vm.prank(carol);
+        pod.attest(alice, other);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(carol)), uint256(other)));
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+    }
+
+    function test_Watcher_SameWordsDifferentSaltAreDifferentPledges() public {
+        Declarations d = new Declarations(address(vault));
+        assertTrue(d.taskRef(alice, "Run 5 km", bytes32(uint256(1))) != d.taskRef(alice, "Run 5 km", bytes32(uint256(2))));
+        assertTrue(d.taskRef(alice, "Run 5 km", bytes32(uint256(1))) != d.taskRef(bob, "Run 5 km", bytes32(uint256(1))));
+    }
+
+    function test_Watcher_DeclareRules() public {
+        (uint256 id, Declarations d,) = _freeText(alice, carol, "Finish chapter 3", bytes32(uint256(7)));
+
+        vm.prank(alice);
+        vm.expectRevert(Declarations.AlreadyDeclared.selector);
+        d.declare(id, carol, bytes32(uint256(8)), "Something easier");
+
+        uint256 id2 = _solo(alice, 10e6, 1_000);
+        vm.prank(bob);
+        vm.expectRevert(Declarations.NotYourCommitment.selector);
+        d.declare(id2, carol, bytes32(0), "Not mine");
+
+        vm.startPrank(alice);
+        vm.expectRevert(Declarations.BadWatcher.selector);
+        d.declare(id2, alice, bytes32(0), "Watch myself");
+        vm.expectRevert(Declarations.BadWatcher.selector);
+        d.declare(id2, address(0), bytes32(0), "Nobody watches");
+        vm.expectRevert(Declarations.BadText.selector);
+        d.declare(id2, carol, bytes32(0), "");
+        vm.expectRevert(Declarations.BadText.selector);
+        d.declare(id2, carol, bytes32(0), string(new bytes(281)));
+        vm.stopPrank();
     }
 }

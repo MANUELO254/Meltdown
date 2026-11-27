@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { useAccount, usePublicClient, useReadContract, useWaitForTransactionReceipt, useWriteContract } from "wagmi";
-import { EXPLORER, GOVERNOR, USDC, VAULT, governorAbi, vaultAbi } from "../lib/contracts";
+import { useAccount, usePublicClient, useReadContract, useReadContracts, useWaitForTransactionReceipt, useWriteContract } from "wagmi";
+import { DECLARATIONS, EXPLORER, GOVERNOR, USDC, VAULT, declarationsAbi, governorAbi, vaultAbi } from "../lib/contracts";
+import { clearPending, loadPending, type Pending } from "../lib/declare";
 import { useCommitments, useNow } from "../hooks/useCommitments";
-import { cap, fmtUsdc, melted, nextStepAt, type Commitment } from "../lib/melt";
+import { cap, fmtUsdc, melted, nextStepAt, shortAddr, type Commitment } from "../lib/melt";
 import { LavaLamp } from "./LavaLamp";
 import { Odometer } from "./Odometer";
 import { friendly } from "../lib/errors";
 
-function Burning({ c, now }: { c: Commitment; now: bigint }) {
+export type Decl = { watcher: `0x${string}`; text: string };
+
+function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?: Decl; pending?: Pending }) {
   const { address } = useAccount();
   const client = usePublicClient();
   const { writeContractAsync } = useWriteContract();
@@ -75,6 +78,24 @@ function Burning({ c, now }: { c: Commitment; now: bigint }) {
       setBusy("Closed. Your refund is in the claim bar above.");
     });
 
+  const words = decl?.text ?? pending?.text;
+  const watcherOf = decl?.watcher ?? pending?.watcher;
+
+  /** The pledge was sealed but its words never reached the Declarations contract. */
+  const finishDeclare = () =>
+    run("Telling your watcher…", async () => {
+      if (!client || !pending || !DECLARATIONS) throw new Error("Nothing to finish here.");
+      const h = await writeContractAsync({
+        address: DECLARATIONS,
+        abi: declarationsAbi,
+        functionName: "declare",
+        args: [c.id, pending.watcher, pending.salt, pending.text],
+      });
+      await client.waitForTransactionReceipt({ hash: h });
+      if (address) clearPending(address, pending.id);
+      setBusy("Done. Your watcher can see it now.");
+    });
+
   const statusText = expired ? "Expired · needs closing" : before ? "Warming up" : atFloor ? "At the floor" : "Heating";
 
   return (
@@ -87,9 +108,16 @@ function Burning({ c, now }: { c: Commitment; now: bigint }) {
             <i />
             {statusText}
           </div>
-          <h1 className="serif" style={{ margin: "14px 0 0", fontSize: 50, lineHeight: 1.05, fontWeight: 900, letterSpacing: "-.02em" }}>
-            Vote on <em style={{ fontWeight: 500 }}>the proposal</em>
-          </h1>
+          {words ? (
+            <h1 className="serif pledge-title" style={{ fontSize: words.length > 60 ? 32 : words.length > 30 ? 40 : 50 }}>
+              “{words}”
+            </h1>
+          ) : (
+            <h1 className="serif" style={{ margin: "14px 0 0", fontSize: 50, lineHeight: 1.05, fontWeight: 900, letterSpacing: "-.02em" }}>
+              Vote on <em style={{ fontWeight: 500 }}>the proposal</em>
+            </h1>
+          )}
+          {watcherOf && <div className="muted" style={{ fontSize: 15, marginTop: 8 }}>Watched by {shortAddr(watcherOf)}</div>}
         </div>
 
         <div className="rise" style={{ animationDelay: ".18s", display: "flex", gap: 34, flexWrap: "wrap" }}>
@@ -106,11 +134,11 @@ function Burning({ c, now }: { c: Commitment; now: bigint }) {
         <div className="rise" style={{ animationDelay: ".26s" }}>
           {expired ? (
             <div className="odo" style={{ fontSize: 16, lineHeight: 1.5 }}>
-              Past its expiry, so a vote can’t save it now. Close it out and {fmtUsdc(refundIfClosed)} comes back to you.
+              Past its expiry, so it can’t be saved now. Close it out and {fmtUsdc(refundIfClosed)} comes back to you.
             </div>
           ) : atFloor ? (
             <div className="odo" style={{ fontSize: 16, lineHeight: 1.5 }}>
-              It has hit the floor. Nothing more can melt. Vote to close it and take the rest back.
+              It has hit the floor. Nothing more can melt. {decl ? "Once your watcher confirms, the rest comes back." : "Vote to close it and take the rest back."}
             </div>
           ) : (
             <Odometer seconds={Number((target ?? now) - now)} caption={caption} />
@@ -123,6 +151,12 @@ function Burning({ c, now }: { c: Commitment; now: bigint }) {
           <button className="cta rise" style={{ animationDelay: ".34s" }} disabled={!!busy} onClick={closeOut}>
             {busy ?? `Close it out · get ${fmtUsdc(refundIfClosed)} back`}
           </button>
+        ) : decl ? (
+          <WaitingForWatcher watcher={decl.watcher} />
+        ) : pending ? (
+          <button className="cta rise" style={{ animationDelay: ".34s" }} disabled={!!busy} onClick={finishDeclare}>
+            {busy ?? "Finish sealing: tell your watcher"}
+          </button>
         ) : (
           <button className="cta rise" style={{ animationDelay: ".34s" }} disabled={!!busy} onClick={vote}>
             {busy ?? "Vote, and cut the heat"}
@@ -133,12 +167,37 @@ function Burning({ c, now }: { c: Commitment; now: bigint }) {
   );
 }
 
-function Receipt({ c }: { c: Commitment }) {
+function WaitingForWatcher({ watcher }: { watcher: `0x${string}` }) {
+  const url = `${location.origin}${location.pathname}?tab=watching`;
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="waiting rise" style={{ animationDelay: ".34s" }}>
+      <div>
+        <div className="serif" style={{ fontSize: 22, fontWeight: 700 }}>Waiting for {shortAddr(watcher)}</div>
+        <div className="muted" style={{ fontSize: 14, marginTop: 4 }}>
+          Done it? Send your watcher this link. They connect their wallet and press “Yes, they did it”.
+        </div>
+      </div>
+      <button
+        className="ghost"
+        onClick={() => {
+          navigator.clipboard?.writeText(url).then(() => setCopied(true), () => setCopied(false));
+          setTimeout(() => setCopied(false), 1600);
+        }}
+      >
+        {copied ? "Copied" : "Copy the link"}
+      </button>
+    </div>
+  );
+}
+
+function Receipt({ c, words }: { c: Commitment; words?: string }) {
   const done = c.status === 2;
   const label = done ? "DONE" : c.status === 3 ? "EXPIRED" : "CANCELLED";
   return (
     <div className="receipt rise">
       <div style={{ fontSize: 12, letterSpacing: ".12em", color: "var(--faint)" }}>RECEIPT · PLEDGE Nº {String(c.id).padStart(3, "0")}</div>
+      {words && <div className="serif" style={{ fontSize: 17, fontStyle: "italic", margin: "8px 0 2px", fontFamily: "var(--serif)" }}>“{words}”</div>}
       <div className="row" style={{ marginTop: 10 }}>
         <span>Staked</span>
         <span>{fmtUsdc(c.stake)}</span>
@@ -166,6 +225,21 @@ export function CommitmentsScreen({ onCreate }: { onCreate: () => void }) {
   const open = all.open.filter((c) => c.pactId === 0n);
   const closed = all.closed.filter((c) => c.pactId === 0n);
   const isLoading = all.isLoading;
+
+  // the words and watcher of free-text pledges
+  const soloIds = [...open, ...closed].map((c) => c.id);
+  const { data: decls } = useReadContracts({
+    contracts: soloIds.map((id) => ({ address: DECLARATIONS as `0x${string}`, abi: declarationsAbi, functionName: "declarationOf" as const, args: [id] as const })),
+    query: { enabled: !!DECLARATIONS && soloIds.length > 0, refetchInterval: 15000 },
+  });
+  const declOf = new Map<string, Decl>();
+  decls?.forEach((r, i) => {
+    if (r.status !== "success") return;
+    const d = r.result as { doer: string; watcher: `0x${string}`; text: string };
+    if (d.doer && d.doer !== "0x0000000000000000000000000000000000000000") declOf.set(String(soloIds[i]), { watcher: d.watcher, text: d.text });
+  });
+  const pendings = loadPending(address);
+  const pendingOf = (id: bigint) => (declOf.has(String(id)) ? undefined : pendings.find((p) => p.id === String(id)));
 
   const { data: claimable, refetch } = useReadContract({
     address: VAULT,
@@ -211,7 +285,7 @@ export function CommitmentsScreen({ onCreate }: { onCreate: () => void }) {
       {isLoading && <div className="muted">Reading the vault…</div>}
 
       {open.map((c) => (
-        <Burning key={String(c.id)} c={c} now={now} />
+        <Burning key={String(c.id)} c={c} now={now} decl={declOf.get(String(c.id))} pending={pendingOf(c.id)} />
       ))}
 
       {!isLoading && open.length === 0 && (
@@ -229,7 +303,7 @@ export function CommitmentsScreen({ onCreate }: { onCreate: () => void }) {
       {closed.length > 0 && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 20 }}>
           {closed.slice(0, 6).map((c) => (
-            <Receipt key={String(c.id)} c={c} />
+            <Receipt key={String(c.id)} c={c} words={declOf.get(String(c.id))?.text} />
           ))}
         </div>
       )}
