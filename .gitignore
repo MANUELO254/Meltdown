@@ -2,3 +2,9 @@ out/
 cache/
 broadcast/
 .env
+
+# frontend
+meltdawn/node_modules/
+meltdawn/dist/
+meltdawn/.env.local
+*:Zone.Identifier

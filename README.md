@@ -75,3 +75,18 @@ Order matters: the vault's constructor needs the reactive contract's address, an
 | USDC (Circle) | Base Sepolia | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` |
 
 Live round trip, proven on these contracts: stake 2 USDC, melt 0.8 over four minutes, vote on the governor, Reactive relays it, the vault completes and refunds 1.2 USDC.
+
+## Signer bond multisig (Base Sepolia)
+
+`0x60aabE8A0742E77DbF5Dfd0f2FBcDcF065a96e1D`: signers are the two demo wallets; Reactive watches its `Approved` events (scripts 6 and 7).
+
+## Frontend: MeltDawn
+
+The app lives in `meltdawn/` (Vite + React + wagmi). Screens: Create, Commitments, Duel, Signer bond.
+
+    cd meltdawn
+    npm install
+    echo "VITE_MULTISIG=0x60aabE8A0742E77DbF5Dfd0f2FBcDcF065a96e1D" > .env.local
+    npm run dev
+
+See `meltdawn/APP_README.md` for details.
