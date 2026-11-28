@@ -7,8 +7,10 @@ import { cap, fmtUsdc, melted, nextStepAt, shortAddr, type Commitment } from "..
 import { LavaLamp } from "./LavaLamp";
 import { Odometer } from "./Odometer";
 import { friendly } from "../lib/errors";
+import { goalFromText, hashFromText } from "../lib/track";
+import { TrackProof } from "./TrackProof";
 
-export type Decl = { watcher: `0x${string}`; text: string };
+export type Decl = { watcher: `0x${string}`; text: string; taskRef?: `0x${string}`; declaredAt?: number };
 
 function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?: Decl; pending?: Pending }) {
   const { address } = useAccount();
@@ -78,7 +80,9 @@ function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?:
       setBusy("Closed. Your refund is in the claim bar above.");
     });
 
-  const words = decl?.text ?? pending?.text;
+  const rawWords = decl?.text ?? pending?.text;
+  const isTrack = !!decl && !!hashFromText(decl.text);
+  const words = rawWords ? goalFromText(rawWords) : rawWords;
   const watcherOf = decl?.watcher ?? pending?.watcher;
 
   /** The pledge was sealed but its words never reached the Declarations contract. */
@@ -99,6 +103,7 @@ function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?:
   const statusText = expired ? "Expired · needs closing" : before ? "Warming up" : atFloor ? "At the floor" : "Heating";
 
   return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
     <div style={{ display: "flex", flexWrap: "wrap", gap: 30, alignItems: "flex-start" }}>
       <LavaLamp c={c} now={now} />
 
@@ -117,7 +122,11 @@ function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?:
               Vote on <em style={{ fontWeight: 500 }}>the proposal</em>
             </h1>
           )}
-          {watcherOf && <div className="muted" style={{ fontSize: 15, marginTop: 8 }}>Watched by {shortAddr(watcherOf)}</div>}
+          {watcherOf && (
+            <div className="muted" style={{ fontSize: 15, marginTop: 8 }}>
+              {isTrack ? `Judged by the AI referee · ${shortAddr(watcherOf)}` : `Watched by ${shortAddr(watcherOf)}`}
+            </div>
+          )}
         </div>
 
         <div className="rise" style={{ animationDelay: ".18s", display: "flex", gap: 34, flexWrap: "wrap" }}>
@@ -151,6 +160,10 @@ function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?:
           <button className="cta rise" style={{ animationDelay: ".34s" }} disabled={!!busy} onClick={closeOut}>
             {busy ?? `Close it out · get ${fmtUsdc(refundIfClosed)} back`}
           </button>
+        ) : isTrack ? (
+          <div className="muted rise" style={{ fontSize: 15, lineHeight: 1.5 }}>
+            Prove each step below. Every step the AI referee passes is written on-chain and slows the melt; the last one stops it.
+          </div>
         ) : decl ? (
           <WaitingForWatcher watcher={decl.watcher} />
         ) : pending ? (
@@ -163,6 +176,8 @@ function Burning({ c, now, decl, pending }: { c: Commitment; now: bigint; decl?:
           </button>
         )}
       </section>
+    </div>
+    {isTrack && decl && <TrackProof c={c} decl={decl} now={now} />}
     </div>
   );
 }
@@ -235,8 +250,9 @@ export function CommitmentsScreen({ onCreate }: { onCreate: () => void }) {
   const declOf = new Map<string, Decl>();
   decls?.forEach((r, i) => {
     if (r.status !== "success") return;
-    const d = r.result as { doer: string; watcher: `0x${string}`; text: string };
-    if (d.doer && d.doer !== "0x0000000000000000000000000000000000000000") declOf.set(String(soloIds[i]), { watcher: d.watcher, text: d.text });
+    const d = r.result as { doer: string; watcher: `0x${string}`; taskRef: `0x${string}`; declaredAt: bigint | number; text: string };
+    if (d.doer && d.doer !== "0x0000000000000000000000000000000000000000")
+      declOf.set(String(soloIds[i]), { watcher: d.watcher, text: d.text, taskRef: d.taskRef, declaredAt: Number(d.declaredAt) });
   });
   const pendings = loadPending(address);
   const pendingOf = (id: bigint) => (declOf.has(String(id)) ? undefined : pendings.find((p) => p.id === String(id)));
@@ -303,7 +319,7 @@ export function CommitmentsScreen({ onCreate }: { onCreate: () => void }) {
       {closed.length > 0 && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 20 }}>
           {closed.slice(0, 6).map((c) => (
-            <Receipt key={String(c.id)} c={c} words={declOf.get(String(c.id))?.text} />
+            <Receipt key={String(c.id)} c={c} words={(() => { const t = declOf.get(String(c.id))?.text; return t ? goalFromText(t) : undefined; })()} />
           ))}
         </div>
       )}

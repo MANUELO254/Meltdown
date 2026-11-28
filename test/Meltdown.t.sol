@@ -770,4 +770,90 @@ contract MeltdownTest is Test {
         Declarations d = new Declarations(address(vault));
         assertEq(pd.taskRef(alice, "Run 5 km", bytes32(uint256(3))), d.taskRef(alice, "Run 5 km", bytes32(uint256(3))));
     }
+
+    // ------------------------------------------------------------------ AI-drafted tracks
+    //
+    // The app seals a track as one solo pledge: the task is Done(doer, referee, taskRef) and every
+    // step is a milestone Done(doer, referee, stepRef(taskRef, i)). The AI referee attests a step's
+    // ref when it passes, which cuts the melt rate; it attests taskRef when the last step passes.
+
+    address referee = makeAddr("referee");
+
+    function _stepRef(bytes32 ref, uint256 i) internal pure returns (bytes32) {
+        return keccak256(abi.encode(ref, i));
+    }
+
+    function _track(uint256 steps) internal returns (uint256 id, bytes32 ref) {
+        Declarations d = new Declarations(address(vault));
+        string memory text = "Finish chapter 3 \xc2\xb7 track 0xabababababababababababababababababababababababababababababababab";
+        bytes32 salt = bytes32(uint256(7));
+        ref = d.taskRef(alice, text, salt);
+        MeltVault.TaskSpec memory task =
+            MeltVault.TaskSpec(block.chainid, address(pod), DONE, uint256(uint160(alice)), uint256(uint160(referee)), uint256(ref));
+        MeltVault.TaskSpec[] memory ms = new MeltVault.TaskSpec[](steps);
+        for (uint256 i; i < steps; ++i) {
+            ms[i] = MeltVault.TaskSpec(
+                block.chainid, address(pod), DONE, uint256(uint160(alice)), uint256(uint160(referee)), uint256(_stepRef(ref, i + 1))
+            );
+        }
+        vm.prank(alice);
+        id = vault.createSolo(_terms(100e6, 1_000, 1 hours, uint64(block.timestamp + 1 hours)), cause, task, ms);
+        vm.prank(alice);
+        d.declare(id, referee, salt, text);
+    }
+
+    function _pass(bytes32 r) internal {
+        vm.prank(referee);
+        pod.attest(alice, r);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(referee)), uint256(r)));
+    }
+
+    function test_Track_EachPassedStepCutsTheMeltAndTheLastStopsIt() public {
+        (uint256 id, bytes32 ref) = _track(5);
+        for (uint256 i = 1; i <= 4; ++i) _pass(_stepRef(ref, i));
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+
+        // late: two periods at a fifth of the rate (10% * 1/5 = 2% an hour)
+        vm.warp(block.timestamp + 1 hours + 2 hours);
+        _pass(ref);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 96e6);
+        assertEq(vault.claimable(address(usdc), cause), 4e6);
+    }
+
+    function test_Track_NoStepsPassedMeltsAtFullRate() public {
+        (uint256 id, bytes32 ref) = _track(5);
+        vm.warp(block.timestamp + 1 hours + 2 hours);
+        _pass(ref);
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Done));
+        assertEq(vault.claimable(address(usdc), alice), 80e6);
+    }
+
+    function test_Track_StepRefsNeverCloseThePledge() public {
+        (uint256 id, bytes32 ref) = _track(5);
+        for (uint256 i = 1; i <= 5; ++i) _pass(_stepRef(ref, i));
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+        // passing the same step twice counts once
+        _pass(_stepRef(ref, 1));
+        vm.warp(block.timestamp + 1 hours + 3 hours);
+        _pass(ref);
+        // all five milestones hit: nothing melted even though it was late
+        assertEq(vault.claimable(address(usdc), alice), 100e6);
+    }
+
+    function test_Track_OnlyTheNamedRefereeCounts() public {
+        (uint256 id, bytes32 ref) = _track(3);
+        vm.prank(bob);
+        pod.attest(alice, ref);
+        _react(_log(address(pod), DONE, uint256(uint160(alice)), uint256(uint160(bob)), uint256(ref)));
+        assertEq(uint8(_status(id)), uint8(MeltVault.Status.Open));
+    }
+
+    /// Same inputs as the app and the referee service (src/lib/track.ts, agent/src/track.ts).
+    function test_Track_StepRefMatchesTheApp() public pure {
+        assertEq(
+            _stepRef(bytes32(uint256(0x1234)), 3),
+            0x763723c073cfbae27d251b45742e6578f7eb79e9310f394dd771a44fd8e2ec61
+        );
+    }
 }

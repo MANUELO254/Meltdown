@@ -1,0 +1,23 @@
+{
+  "name": "meltdawn-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MeltDawn's AI referee: drafts tracks sized to the deadline, judges proof against the sealed track, and signs Done on-chain.",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "dev": "tsx watch src/server.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

@@ -26,6 +26,10 @@ import { PRESETS, termsFor, type PresetId } from "../lib/presets";
 import { fmtUsdc, shortAddr } from "../lib/melt";
 import { useTx } from "../hooks/useTx";
 import type { Pact, PactKind } from "../hooks/usePacts";
+import { useReferee } from "../hooks/useReferee";
+import { declText, trackHash, type Track } from "../lib/track";
+import { putTrack, rememberTrack } from "../lib/agent";
+import { TrackPlanner, type PlannerValue } from "./TrackPlanner";
 
 // ---------------------------------------------------------------- claim bar
 
@@ -183,7 +187,7 @@ const JOIN_BY = [
   { label: "1 week", text: "a week", mins: 10080 },
 ];
 const SPEEDS: PresetId[] = ["long", "normal", "urgent"];
-type What = "own" | "chain";
+type What = "ai" | "own" | "chain";
 
 function chainTask(kind: PactKind, member: `0x${string}`) {
   const who = BigInt(member);
@@ -207,9 +211,13 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
   const { address } = useAccount();
   const tx = useTx();
   const ownOn = !!PACT_DECLARATIONS;
+  const { referee: aiReferee } = useReferee();
+  const aiOn = kind === "duel" && ownOn && !!aiReferee;
 
   // everything here is editable until the pact is created
-  const [what, setWhat] = useState<What>(ownOn ? "own" : "chain");
+  const [what, setWhat] = useState<What>(kind === "duel" && ownOn ? "ai" : ownOn ? "own" : "chain");
+  const [deadlineAt, setDeadlineAt] = useState(() => Math.floor(Date.now() / 1000) + 3 * 86400);
+  const [plan, setPlan] = useState<PlannerValue>(null);
   const [goal, setGoal] = useState("");
   const [referee, setReferee] = useState("");
   const [others, setOthers] = useState("");
@@ -225,7 +233,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
   const members: `0x${string}`[] = address ? [address] : [];
   for (const a of good) if (!members.some((m) => m.toLowerCase() === a.toLowerCase())) members.push(a);
 
-  const max = kind === "duel" ? 2 : 10;
+  const max = 10;
   const countOk = members.length >= 2 && members.length <= max;
 
   // own goal: a neutral referee who is not in the pact
@@ -235,6 +243,16 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
   const refIsMember = isAddress(r) && members.some((m) => m.toLowerCase() === r.toLowerCase());
   const refOk = isAddress(r) && !refIsMember;
   const ownOk = nBytes > 0 && nBytes <= MAX_TEXT && refOk;
+  const nowS = Math.floor(Date.now() / 1000);
+  const aiOk =
+    aiOn &&
+    nBytes > 0 &&
+    nBytes <= 200 &&
+    !!plan &&
+    plan.level !== "bad" &&
+    deadlineAt > nowS + 300 &&
+    !members.some((m) => m.toLowerCase() === aiReferee?.toLowerCase()) &&
+    plan.steps.every((st) => st.due > nowS && st.due <= deadlineAt);
 
   // chain goal for a bond: every member must be a signer on the multisig
   const { data: signerChecks } = useReadContracts({
@@ -248,7 +266,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
 
   const preset = PRESETS.find((p) => p.id === (demo ? "demo" : speed))!;
   const stake = STAKES[si];
-  const ok = !!address && countOk && bad.length === 0 && notSigners.length === 0 && (what === "chain" || ownOk);
+  const ok = !!address && countOk && bad.length === 0 && notSigners.length === 0 && (what === "chain" || (what === "ai" ? aiOk : ownOk));
 
   const chainPhrase = kind === "duel" ? "votes on the proposal" : "signs the multisig";
   const others_n = members.length - 1;
@@ -257,6 +275,32 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
   function create() {
     tx.run("Creating…", async (say) => {
       if (!tx.client || !address) throw new Error("Connect your wallet first.");
+      if (what === "ai") {
+        if (!plan || !aiReferee || !PACT_DECLARATIONS) throw new Error("Draft the shared track first.");
+        if (deadlineAt <= Math.floor(Date.now() / 1000) + 120) throw new Error("The deadline is too close. Pick a new one and draft again.");
+        const track: Track = { v: 1, goal: words, deadline: deadlineAt, preset: preset.id, steps: plan.steps };
+        const hash = trackHash(track);
+        const text = declText(words, hash);
+        const salt = newSalt();
+        say("Sending the track to the AI herald…");
+        rememberTrack(hash, track);
+        await putTrack(track);
+        say("Confirm in your wallet…");
+        const receipt = await tx.send({
+          address: VAULT,
+          abi: pactAbi,
+          functionName: "createPact",
+          args: [termsFor(preset, USDC, stake, BigInt(deadlineAt)), DUEL_CAUSE, members, members.map((m) => refereeTask(m, aiReferee, text, salt))],
+        });
+        const created = parseEventLogs({ abi: pactCreatedAbi, logs: receipt.logs, eventName: "PactCreated" });
+        const id = created[0]?.args.pactId ?? (await tx.client.readContract({ address: VAULT, abi: pactAbi, functionName: "nextPactId" }));
+        savePactPending(address, { pactId: String(id), referee: aiReferee, salt, text });
+        say("Last step: writing the track into the duel (one more confirmation)…");
+        await tx.send({ address: PACT_DECLARATIONS, abi: pactDeclarationsAbi, functionName: "declare", args: [id, aiReferee, salt, text] });
+        clearPactPending(address, String(id));
+        onCreated(id);
+        return;
+      }
       const deadline = BigInt(Math.floor(Date.now() / 1000) + JOIN_BY[ji].mins * 60);
       const salt = newSalt();
       const refAddr = r as `0x${string}`;
@@ -283,14 +327,14 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
   }
 
   const goalInput =
-    what === "own" ? (
+    what !== "chain" ? (
       <textarea
         className="pledge-input"
         value={goal}
         onChange={(e) => setGoal(e.target.value)}
         placeholder={kind === "duel" ? "finishes chapter 3" : "submits their quarterly report"}
         rows={Math.min(3, Math.max(1, Math.ceil((goal.length || 1) / 28)))}
-        maxLength={MAX_TEXT}
+        maxLength={what === "ai" ? 200 : MAX_TEXT}
         disabled={locked}
         aria-label={kind === "duel" ? "What the race is" : "What everyone must do"}
         style={{ fontSize: "inherit" }}
@@ -300,6 +344,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
     );
 
   return (
+    <div style={{ width: "100%", display: "flex", flexDirection: "column", alignItems: "center", gap: 24 }}>
     <section className="paper rise" style={{ width: "100%", maxWidth: 640, padding: "34px 40px 38px", rotate: "-.6deg" }}>
       <svg className="grain" style={{ opacity: 0.5 }} aria-hidden="true">
         <rect width="100%" height="100%" filter="url(#grain)" />
@@ -315,7 +360,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
             <>
               <span>Whoever</span>
               {goalInput}
-              <span>first takes what the other melts.</span>
+              <span>first takes the pot.</span>
             </>
           ) : (
             <>
@@ -327,6 +372,11 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
         </div>
 
         <div className="whatpicks" style={{ marginTop: 0 }}>
+          {kind === "duel" && (
+            <button type="button" className={`chipsm${what === "ai" ? " on" : ""}`} disabled={!aiOn || locked} onClick={() => setWhat("ai")}>
+              AI herald · drafts a shared track
+            </button>
+          )}
           <button type="button" className={`chipsm${what === "own" ? " on" : ""}`} disabled={!ownOn || locked} onClick={() => setWhat("own")}>
             Write our own · a referee confirms
           </button>
@@ -337,15 +387,13 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
         {!ownOn && <div className="pledge-hints"><span className="bad">Write-your-own pacts need PactDeclarations (script 9) and VITE_PACT_DECLARATIONS.</span></div>}
 
         <label className="field">
-          <span>{kind === "duel" ? "Your opponent’s address" : "The other members, one per line"}</span>
-          {kind === "duel" ? (
-            <input value={others} onChange={(e) => setOthers(e.target.value)} placeholder="0x…" spellCheck={false} disabled={locked} />
-          ) : (
-            <textarea value={others} onChange={(e) => setOthers(e.target.value)} placeholder={"0x…\n0x…"} rows={3} spellCheck={false} disabled={locked} />
-          )}
+          <span>{kind === "duel" ? "Who you’re racing: one address per line, up to 9" : "The other members, one per line"}</span>
+          <textarea value={others} onChange={(e) => setOthers(e.target.value)} placeholder={"0x…\n0x…"} rows={kind === "duel" ? 2 : 3} spellCheck={false} disabled={locked} />
         </label>
         {bad.length > 0 && <div className="err">Not an address: {bad.join(", ")}</div>}
-        {kind === "bond" && entries.length > 0 && others_n === 0 && bad.length === 0 && <div className="err">Add at least one other member: you’re already in.</div>}
+        {entries.length > 0 && others_n === 0 && bad.length === 0 && <div className="err">Add at least one other {kind === "duel" ? "racer" : "member"}: you’re already in.</div>}
+        {members.length > max && <div className="err">At most {max} people, you included.</div>}
+        {what === "ai" && aiReferee && members.some((m) => m.toLowerCase() === aiReferee.toLowerCase()) && <div className="err">The AI herald can’t race.</div>}
         {notSigners.length > 0 && (
           <div className="err">
             Not signers on the multisig ({shortAddr(MULTISIG)}): {notSigners.map((a) => shortAddr(a)).join(", ")}.
@@ -372,6 +420,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
             ))}
           </div>
         </div>
+        {what !== "ai" && (
         <div className="formrow">
           <span>Everyone joins, and it’s due, within</span>
           <div className="chips">
@@ -382,6 +431,7 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
             ))}
           </div>
         </div>
+        )}
         <div className="formrow">
           <span>Melt speed</span>
           <div className="chips">
@@ -400,16 +450,38 @@ export function PactForm({ kind, onCreated }: { kind: "duel" | "bond"; onCreated
           Demo speed: melts 10% a minute
         </label>
 
-        {tx.err && <div className="err">{tx.err}</div>}
-        <button className="cta" disabled={!ok || !!tx.busy} onClick={create}>
-          {tx.busy ??
-            (kind === "duel" ? `Throw down the challenge · ${fmtUsdc(stake)} each` : `Draw up the bond · ${signersWord} · ${fmtUsdc(stake)} each`)}
-        </button>
-        <div className="muted" style={{ fontSize: 13, textAlign: "center" }}>
-          Creating it costs nothing{what === "own" ? " beyond gas (two confirmations: create, then tell the referee)" : ""}. Everyone, you
-          included, then stakes to join. If someone doesn’t join in time, it’s called off and every stake is refunded.
-        </div>
       </div>
     </section>
+
+    {what === "ai" && (
+      <TrackPlanner
+        goal={words}
+        deadline={deadlineAt}
+        setDeadline={(t) => !locked && setDeadlineAt(t)}
+        setGoal={(g) => !locked && setGoal(g)}
+        preset={preset}
+        players={Math.max(2, members.length)}
+        stakeLabel={`${fmtUsdc(stake)} each`}
+        locked={locked}
+        sealed={false}
+        refereeOk={aiOn}
+        onChange={setPlan}
+      />
+    )}
+
+    <div style={{ width: "100%", maxWidth: 520, display: "flex", flexDirection: "column", gap: 10 }}>
+      {tx.err && <div className="err">{tx.err}</div>}
+      <button className="cta" disabled={!ok || !!tx.busy} onClick={create}>
+        {tx.busy ??
+          (kind === "duel"
+            ? `${what === "ai" ? "Seal the track and throw down the challenge" : "Throw down the challenge"} · ${fmtUsdc(stake)} each`
+            : `Draw up the bond · ${signersWord} · ${fmtUsdc(stake)} each`)}
+      </button>
+      <div className="muted" style={{ fontSize: 13, textAlign: "center" }}>
+        Creating it costs nothing{what !== "chain" ? " beyond gas (two confirmations: create, then write the goal down)" : ""}. Everyone, you
+        included, then stakes to join. If someone doesn’t join before the melt would start, it’s called off and every stake is refunded.
+      </div>
+    </div>
+    </div>
   );
 }

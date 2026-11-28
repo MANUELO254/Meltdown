@@ -1,298 +1,376 @@
-import { useEffect, useState } from "react";
+// Duels as a 16-bit race. Two to ten runners race the same track; the first the AI herald (or the
+// chain) clears on the last step takes the pot.
+import { useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNow } from "../hooks/useCommitments";
-import { usePacts, myIndex, type Member, type Pact } from "../hooks/usePacts";
+import { usePacts, myIndex, same, type Member, type Pact } from "../hooks/usePacts";
 import { useTx } from "../hooks/useTx";
-import { cap, countdown, fmtUsdc, melted, shortAddr } from "../lib/melt";
+import { useReferee } from "../hooks/useReferee";
+import { fmtUsdc, melted, shortAddr } from "../lib/melt";
+import { fileToSubmission, pactLog, pactProgress, submitProof, type Entry } from "../lib/agent";
+import { goalFromText, hashFromText, proofCode, taskRef } from "../lib/track";
+import { PixelRace, type Phase, type Pulse, type Racer } from "../race/PixelRace";
+import { look, raceColours } from "../race/sprite";
+import { useTrack } from "./TrackProof";
+import { ICON, Ico, KIND } from "./TrackPlanner";
+import { hm, dayShort, when } from "./TrackMap";
 import { ClaimBar, FinishPactSetup, InviteLink, PactForm, PactPicker, RefereeWait } from "./PactKit";
 
-type Heat = "empty" | "warming" | "melting" | "floor" | "done" | "expired" | "cancelled";
-
-function heatOf(m: Member, now: bigint): Heat {
-  const c = m.commitment;
-  if (!c) return "empty";
-  if (c.status === 2) return "done";
-  if (c.status === 3) return "expired";
-  if (c.status === 4) return "cancelled";
-  if (now < c.bleedStart) return "warming";
-  return melted(c, now) >= cap(c) ? "floor" : "melting";
+const p2 = (n: number) => String(Math.floor(n)).padStart(2, "0");
+function clock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s >= 86400) return `${Math.floor(s / 86400)}D${p2((s % 86400) / 3600)}H`;
+  if (s >= 3600) return `${p2(s / 3600)}H${p2((s % 3600) / 60)}M`;
+  return `${p2(s / 60)}:${p2(s % 60)}`;
 }
-const lampOn = (h: Heat) => h === "warming" || h === "melting" || h === "floor";
+const hudName = (a: string) => `0X${a.slice(2, 6).toUpperCase()}`;
 
-// ------------------------------------------------------------------ the scene
-
-const MOTES: [number, number, number, number, number][] = [
-  [120, 40, 14, -10, 7], [150, 90, -12, 16, 9], [176, 60, 10, 12, 6], [104, 150, -8, -14, 11], [196, 170, 16, -8, 8], [140, 210, -10, 10, 10],
-  [80, 230, 12, -12, 7.5], [220, 230, -14, -10, 9.5], [160, 130, 8, 14, 12], [132, 70, -6, 18, 8.5], [210, 110, 12, 10, 10.5], [96, 190, 10, -16, 9],
-];
-const SPARKS: [number, number, number, number][] = [
-  [-38, -58, 2.6, 0], [26, -70, 3.1, -1.1], [-14, -84, 2.9, -2], [44, -48, 3.4, -0.6], [-52, -40, 2.7, -1.6],
-];
-
-function Lamp({ cx, on }: { cx: number; on: boolean }) {
+/** The proof box for my next step in an AI-judged duel. */
+function PactProof({ p, me, step, total, title, rule, kind, code, onResult }: {
+  p: Pact; me: `0x${string}`; step: number; total: number; title: string; rule: string; kind: keyof typeof KIND; code: string; onResult: (e: Entry) => void;
+}) {
+  const [link, setLink] = useState("");
+  const [note, setNote] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function send() {
+    setErr(null);
+    setBusy(true);
+    try {
+      const r = await submitProof({ kind: "pact", id: p.id, member: me, step, submission: { link: link.trim() || undefined, note: note.trim() || undefined, file: file ? await fileToSubmission(file) : undefined } });
+      onResult(r.entry);
+      if (r.entry.pass) {
+        setLink("");
+        setNote("");
+        setFile(null);
+      }
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <div className={`lampgroup${on ? " on" : ""}`} style={{ left: cx - 75 }} aria-hidden="true">
-      {on && (
-        <>
-          <div className="beam" />
-          <div className="beam-motes">
-            {MOTES.map((m, i) => (
-              <span
-                key={i}
-                className="mote"
-                style={{ left: m[0], top: m[1], width: i % 3 ? 2 : 3, height: i % 3 ? 2 : 3, "--mx": `${m[2]}px`, "--my": `${m[3]}px`, animationDuration: `${m[4]}s`, animationDelay: `${-i * 0.7}s` } as React.CSSProperties}
-              />
-            ))}
-          </div>
-        </>
-      )}
-      <span className="cable" />
-      <span className="lampcap" />
-      <div className="shade" />
-      <div className={`rim${on ? " on" : ""}`}>{!on && <span className="ember" />}</div>
-      <span className={`led${on ? " on" : ""}`} />
-      <span className={`lamptag${on ? " on" : ""}`}>{on ? "ON" : "OFF"}</span>
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div className="serif" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.25 }}>
+        Step {step} of {total}: {title}
+      </div>
+      <div style={{ fontSize: 14, lineHeight: 1.45, color: "#3A463D" }}>
+        <span className="tk-label">PROOF THAT COUNTS · </span>
+        {rule}
+      </div>
+      <div className={`tk-chip${KIND[kind].strong ? "" : " weak"}`} style={{ alignSelf: "flex-start" }}>
+        <Ico d={ICON[kind]} size={14} />
+        {KIND[kind].label}
+      </div>
+      <div className="tk-code">
+        Put your code <b>{code}</b> anywhere in your proof. It shows the work is yours, not a rival’s.
+      </div>
+      <input className="tk-field" placeholder="A link the AI can open" value={link} onChange={(e) => setLink(e.target.value)} disabled={busy} />
+      <label className="ghost tk-filebtn">
+        <Ico d={ICON.file} size={14} /> {file ? file.name : "Attach a PDF, image or text file"}
+        <input type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,application/pdf,image/*,text/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      </label>
+      <textarea className="tk-field" rows={2} placeholder="A note for the herald (optional)" value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+      {err && <div className="err">{err}</div>}
+      <button className="cta" style={{ fontSize: 15, padding: 14 }} disabled={busy || (!link.trim() && !file && !note.trim())} onClick={send}>
+        {busy ? "The AI herald is checking…" : `Send proof for step ${step}`}
+      </button>
     </div>
   );
 }
 
-function CoolIngot({ cx, label, dull }: { cx: number; label: string; dull?: boolean }) {
-  return (
-    <svg viewBox="0 0 160 80" width="160" height="80" aria-hidden="true" className={`ingot${dull ? " dull" : ""}`} style={{ left: cx - 80 }}>
-      <polygon points="26,6 134,6 148,26 12,26" fill="url(#goldTop)" />
-      <polygon points="12,26 148,26 158,70 2,70" fill="url(#goldFront)" />
-      <polyline points="12,26 148,26" stroke="#FFF1C0" strokeWidth="1.5" fill="none" />
-      <text x="80" y="57" textAnchor="middle" fontFamily="JetBrains Mono,monospace" fontSize="15" fontWeight="600" fill="rgba(255,238,190,.55)">{label}</text>
-      <text x="80" y="56" textAnchor="middle" fontFamily="JetBrains Mono,monospace" fontSize="15" fontWeight="600" fill="rgba(110,70,10,.55)">{label}</text>
-      {!dull && (
-        <g clipPath="url(#ingotClip)">
-          <rect x="-60" y="0" width="50" height="80" fill="url(#sheenGrad)" transform="skewX(-20)">
-            <animate attributeName="x" values="-60;220;220" keyTimes="0;.5;1" dur="4s" repeatCount="indefinite" />
-          </rect>
-        </g>
-      )}
-    </svg>
-  );
-}
-
-function MoltenIngot({ cx, side, floor }: { cx: number; side: "left" | "right"; floor: boolean }) {
-  const pool = side === "right" ? { left: 0, width: 196, transformOrigin: "100% 50%" } : { left: 110, width: 160, transformOrigin: "0% 50%" };
-  return (
-    <>
-      <div className="hotzone" style={{ left: cx - 130 }} aria-hidden="true">
-        <div className="hot-goo">
-          <div className="pool-molten" style={pool} />
-          <div className="hot-body" />
-          <span className="hot-run" style={{ left: 76, top: 62, width: 14, "--h": "52px", animationDuration: "5s" } as React.CSSProperties} />
-          <span className="hot-run" style={{ left: 132, top: 64, width: 12, "--h": "46px", animationDuration: "6.5s", animationDelay: "1s" } as React.CSSProperties} />
-          <span className="hot-run" style={{ left: 190, top: 60, width: 13, "--h": "54px", animationDuration: "5.5s", animationDelay: "2s" } as React.CSSProperties} />
-        </div>
-        <div className="hot-shimmer" />
-      </div>
-      {!floor && (
-        <div aria-hidden="true" style={{ position: "absolute", left: cx + 5, top: 384, width: 0, height: 0 }}>
-          {SPARKS.map((s, i) => (
-            <span key={i} className="spark" style={{ "--sx": `${s[0]}px`, "--sy": `${s[1]}px`, animationDuration: `${s[2]}s`, animationDelay: `${s[3]}s` } as React.CSSProperties} />
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function Station({ cx, side, m, now }: { cx: number; side: "left" | "right"; m: Member; now: bigint }) {
-  const h = heatOf(m, now);
-  const c = m.commitment;
-  const left = c ? c.stake - melted(c, now) : 0n;
-  return (
-    <>
-      {lampOn(h) && <div className="wallglow" style={{ left: cx }} aria-hidden="true" />}
-      <Lamp cx={cx} on={lampOn(h)} />
-      {h === "empty" || h === "cancelled" ? (
-        <div className="ghostingot" style={{ left: cx - 80 }}>{h === "empty" ? "no stake yet" : "refunded"}</div>
-      ) : h === "melting" || h === "floor" ? (
-        <MoltenIngot cx={cx} side={side} floor={h === "floor"} />
-      ) : (
-        <>
-          {h === "warming" && <div className="warmglow" style={{ left: cx - 90 }} aria-hidden="true" />}
-          <CoolIngot cx={cx} label={fmtUsdc(left)} dull={h === "expired"} />
-        </>
-      )}
-    </>
-  );
-}
-
-function HeatLamps({ a, b, now, crucible }: { a: Member; b: Member; now: bigint; crucible: bigint }) {
-  return (
-    <section className="stage rise" role="img" aria-label={`Duel. ${describe(a, now)} ${describe(b, now)} ${fmtUsdc(crucible)} has melted into the shared crucible.`}>
-      <div className="tray-front" aria-hidden="true" />
-      <div className="tray-top" aria-hidden="true" />
-      <Station cx={230} side="left" m={a} now={now} />
-      <Station cx={570} side="right" m={b} now={now} />
-      <svg viewBox="0 0 110 84" width="110" height="84" aria-hidden="true" className="crucible">
-        <path d="M7 16 C 9 46 16 76 55 78 C 94 76 101 46 103 16 Z" fill="#2E2836" />
-        <path d="M7 16 C 9 46 16 76 55 78 C 70 77 80 72 87 62 C 70 68 30 64 18 40 Z" fill="#4A4258" />
-        <ellipse cx="55" cy="16" rx="48" ry="11" fill="#5A5368" />
-        {crucible > 0n ? (
-          <>
-            <ellipse cx="55" cy="17" rx="42" ry="8" fill="url(#molten)">
-              <animate attributeName="rx" values="41;42.5;41" dur="3s" repeatCount="indefinite" />
-            </ellipse>
-            <ellipse cx="46" cy="15" rx="14" ry="2.6" fill="rgba(255,255,240,.8)">
-              <animate attributeName="cx" values="40;62;40" dur="5s" repeatCount="indefinite" />
-            </ellipse>
-          </>
-        ) : (
-          <ellipse cx="55" cy="17" rx="42" ry="8" fill="#1E1A26" />
-        )}
-      </svg>
-    </section>
-  );
-}
-
-function describe(m: Member, now: bigint) {
-  const h = heatOf(m, now);
-  const who = shortAddr(m.address);
-  return {
-    empty: `${who} hasn't staked.`,
-    warming: `${who}'s lamp is on but nothing has melted yet.`,
-    melting: `${who}'s gold is melting.`,
-    floor: `${who}'s gold has melted to the floor.`,
-    done: `${who} switched their lamp off.`,
-    expired: `${who} ran out of time.`,
-    cancelled: `${who} was refunded.`,
-  }[h];
-}
-
-// ------------------------------------------------------------------ the screen
-
-export function DuelView({ p, now }: { p: Pact; now: bigint }) {
+export function RaceView({ p, now }: { p: Pact; now: bigint }) {
   const { address } = useAccount();
   const tx = useTx();
+  const qc = useQueryClient();
+  const { referee } = useReferee();
+  const t = Number(now);
+  const hash = p.decl ? hashFromText(p.decl.text) : null;
+  const track = useTrack(hash);
+  const aiPact = !!hash && !!p.decl;
+  const N = track ? track.steps.length : 1;
+  const goal = p.decl ? goalFromText(p.decl.text) : "votes on the proposal";
+
+  const { data: prog } = useQuery({ queryKey: ["progress", String(p.id)], queryFn: () => pactProgress(p.id), enabled: aiPact, refetchInterval: 8000 });
+  const logs = useQueries({
+    queries: aiPact ? p.members.map((m) => ({ queryKey: ["log", "pact", String(p.id), m.address.toLowerCase()], queryFn: () => pactLog(p.id, m.address), refetchInterval: 10_000 })) : [],
+  });
+
   const mi = myIndex(p, address);
-  const meIdx = mi >= 0 ? mi : 0;
-  const me = p.members[meIdx];
-  const them = p.members[meIdx === 0 ? 1 : 0];
-  const name = (m: Member) => (m.address.toLowerCase() === address?.toLowerCase() ? "You" : shortAddr(m.address));
-
-  const hm = heatOf(me, now);
-  const ht = heatOf(them, now);
-  const crucible = p.members.reduce((s, m) => s + (m.commitment ? melted(m.commitment, now) : 0n), 0n);
   const bleed = p.terms.deadline + BigInt(p.terms.grace);
-  const forming = p.status === 1;
-  const cancelled = p.status === 4;
+  const done = (m: Member) => m.commitment?.status === 2;
+  const finishers = p.members.filter(done).sort((a, b) => Number((a.commitment?.closedAt ?? 0n) - (b.commitment?.closedAt ?? 0n)));
+  const winner = finishers[0] ?? null;
 
-  let headline: React.ReactNode;
-  if (cancelled) headline = <>Called <em>off.</em></>;
-  else if (forming && hm === "empty") headline = mi >= 0 ? <>Stake to <em>light your lamp.</em></> : <>A duel between <em>others.</em></>;
-  else if (forming) headline = <>Waiting for <em>{name(them)}</em> to stake.</>;
-  else if (hm === "done" && ht === "done") headline = <>Both lamps <em>off.</em></>;
-  else if (hm === "done") headline = <>You killed the heat <em>first.</em></>;
-  else if (ht === "done") headline = <>{name(them)} killed the heat <em>first.</em></>;
-  else if (hm === "expired" && ht === "expired") headline = <>Nobody <em>finished.</em></>;
-  else if (hm === "warming" && ht === "warming") headline = <>The heat <em>is on.</em></>;
-  else headline = <>Both of you are <em>melting.</em></>;
+  let phase: Phase = "race";
+  if (p.status === 1 || p.status === 4) phase = "ready";
+  else if (winner) phase = "finish";
+  else if (now >= bleed) phase = "melting";
 
-  const winner = p.members.find((m) => m.commitment?.status === 2);
-  const crucibleNote = cancelled
-    ? "Nothing melted. Every stake went back."
-    : winner
-      ? `goes to ${name(winner) === "You" ? "you" : name(winner)}`
-      : p.decl
-        ? "goes to whoever the referee confirms first"
-        : "goes to whoever votes first";
+  const progressOf = (m: Member) => {
+    if (done(m)) return N;
+    const fromAgent = prog?.members.find((x) => same(x.address, m.address))?.passed ?? 0;
+    return Math.min(fromAgent, N - 1);
+  };
 
-  const mc = me.commitment;
-  let action: React.ReactNode = null;
-  if (mi >= 0) {
-    if (forming && hm === "empty" && now < p.terms.deadline) {
-      action = (
-        <button className="cta" disabled={!!tx.busy} onClick={() => tx.join(p.id, meIdx, p.terms.stake)}>
-          {tx.busy ?? `Stake ${fmtUsdc(p.terms.stake)} to ${p.creator.toLowerCase() === address?.toLowerCase() ? "light your lamp" : "accept"}`}
-        </button>
-      );
-    } else if (forming && now >= bleed && mc) {
-      action = (
-        <button className="cta" disabled={!!tx.busy} onClick={() => tx.closeOut(mc.id)}>
-          {tx.busy ?? "They never joined · call it off and get your stake back"}
-        </button>
-      );
-    } else if (mc && mc.status === 1 && now >= mc.expiry) {
-      action = (
-        <button className="cta" disabled={!!tx.busy} onClick={() => tx.closeOut(mc.id)}>
-          {tx.busy ?? "Out of time · close it out"}
-        </button>
-      );
-    } else if (mc && mc.status === 1 && !forming && p.decl) {
-      action = <RefereeWait referee={p.decl.referee} who="you" />;
-    } else if (mc && mc.status === 1 && !forming) {
-      action = (
-        <button className="cta" disabled={!!tx.busy} onClick={() => tx.vote()}>
-          {tx.busy ?? "Vote, and kill your lamp"}
-        </button>
-      );
+  // ---- the order on screen: me first, so I'm always P1 on the left
+  const order = mi >= 0 ? [p.members[mi], ...p.members.filter((_, i) => i !== mi)] : p.members;
+  const byProg = [...order].sort((a, b) => progressOf(b) - progressOf(a));
+  const racers: Racer[] = order.map((m) => {
+    const c = m.commitment;
+    const lost = c ? melted(c, now) : 0n;
+    const won = !!winner && same(winner.address, m.address);
+    const isMe = same(m.address, address);
+    const rankIdx = winner ? (done(m) ? finishers.indexOf(m) : -1) : byProg.indexOf(m);
+    return {
+      addr: m.address,
+      label: isMe ? "YOU" : hudName(m.address),
+      short: m.address.slice(2, 6).toUpperCase(),
+      me: isMe,
+      joined: !!c,
+      progress: progressOf(m),
+      won,
+      frac: c && c.stake > 0n ? Number(c.stake - lost) / Number(c.stake) : 1,
+      melting: !!c && c.status === 1 && now >= c.bleedStart,
+      stakeText: !c ? "--" : won ? "WON" : fmtUsdc(c.stake - lost),
+      rank: phase === "ready" ? "" : won ? "1ST" : rankIdx >= 0 ? String(rankIdx + 1) : "",
+    };
+  });
+
+  // ---- one-shot moments: a step cleared, the start, time's up, the finish
+  const [pulse, setPulse] = useState<Pulse | null>(null);
+  const prev = useRef<{ phase: Phase; prog: number[] } | null>(null);
+  const progKey = racers.map((r) => r.progress).join(",");
+  useEffect(() => {
+    const cur = { phase, prog: racers.map((r) => r.progress) };
+    const before = prev.current;
+    prev.current = cur;
+    const key = Date.now();
+    if (!before) {
+      setPulse({ key, kind: phase === "race" ? "go" : phase === "melting" ? "spill" : phase === "finish" ? "finish" : "join" });
+      return;
     }
+    if (before.phase !== phase) {
+      setPulse({ key, kind: phase === "race" ? "go" : phase === "melting" ? "spill" : phase === "finish" ? "finish" : "join" });
+      return;
+    }
+    const who = cur.prog.findIndex((v, i) => v > (before.prog[i] ?? 0));
+    if (who >= 0) {
+      const r = racers[who];
+      setPulse({ key, kind: "checkpoint", who, from: before.prog[who] ?? 0, line1: `${r.me ? "YOU" : r.label} CLEARED STEP ${cur.prog[who]}`, line2: aiPact ? "AI HERALD ✓" : "PROVED ON-CHAIN ✓" });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, progKey]);
+
+  const pot = p.members.reduce((acc, m) => acc + (m.commitment ? melted(m.commitment, now) : 0n), 0n);
+  const timer =
+    phase === "finish" ? "DONE" : phase === "melting" ? "MELT" : p.status === 4 ? "OFF" : t < Number(p.terms.deadline) ? clock(Number(p.terms.deadline) - t) : `G${clock(Number(bleed) - t)}`;
+  const winnerIsMe = !!winner && same(winner.address, address);
+
+  // ---- the herald's calls: every member's verdicts, newest first
+  const calls: { at: number; text: string; pass: boolean }[] = [];
+  logs.forEach((q, i) => {
+    const m = p.members[i];
+    const who = same(m.address, address) ? "You" : shortAddr(m.address);
+    (q.data?.log ?? []).forEach((e) =>
+      calls.push({ at: e.at, pass: e.pass, text: e.pass ? `${who} cleared step ${e.step}${e.chain?.what === "done" ? ": the final step, signed on-chain" : ""}.` : `${who} sent step ${e.step}: not yet. ${e.say}` }),
+    );
+  });
+  if (winner) calls.push({ at: Number(winner.commitment?.closedAt ?? 0n), pass: true, text: `${same(winner.address, address) ? "You" : shortAddr(winner.address)} finished first. The pot is theirs.` });
+  calls.sort((a, b) => b.at - a.at);
+
+  // ---- my move
+  const me = mi >= 0 ? p.members[mi] : null;
+  const mc = me?.commitment ?? null;
+  const myNext = me ? progressOf(me) : 0;
+  const myLog = mi >= 0 && aiPact ? logs[mi]?.data?.log ?? [] : [];
+  const lastMine = myLog.length ? myLog[myLog.length - 1] : null;
+  const myCode = aiPact && me && p.decl ? proofCode(taskRef(me.address, p.decl.text, p.decl.salt)) : null;
+  const forming = p.status === 1;
+
+  let move: React.ReactNode = null;
+  if (mi < 0) move = <div className="muted">You’re watching this race. Only the runners can stake or send proof.</div>;
+  else if (p.status === 4) move = <div className="muted">Called off: not everyone staked in time. Every stake was refunded.</div>;
+  else if (forming && !mc && now < bleed) {
+    move = (
+      <>
+        <div className="serif" style={{ fontSize: 21, fontWeight: 700 }}>Stake to take your lane</div>
+        <div className="muted" style={{ fontSize: 14, lineHeight: 1.5 }}>
+          The race starts when every lane is full. If anyone hasn’t staked before the melt would begin, it’s called off and everyone is refunded.
+        </div>
+        <button className="cta" disabled={!!tx.busy} onClick={() => tx.join(p.id, mi, p.terms.stake)}>
+          {tx.busy ?? `Stake ${fmtUsdc(p.terms.stake)} USDC`}
+        </button>
+      </>
+    );
+  } else if (forming && mc && now >= bleed) {
+    move = (
+      <button className="cta" disabled={!!tx.busy} onClick={() => tx.closeOut(mc.id)}>
+        {tx.busy ?? "Not everyone joined · call it off and get your stake back"}
+      </button>
+    );
+  } else if (forming) {
+    move = (
+      <>
+        <div className="serif" style={{ fontSize: 21, fontWeight: 700 }}>Waiting for the last stake</div>
+        <div className="muted" style={{ fontSize: 14, lineHeight: 1.5 }}>
+          {p.members.filter((m) => !m.commitment).length} lane{p.members.filter((m) => !m.commitment).length === 1 ? "" : "s"} still empty. Send the invite.
+        </div>
+      </>
+    );
+  } else if (mc && mc.status === 1 && now >= mc.expiry) {
+    move = (
+      <button className="cta" disabled={!!tx.busy} onClick={() => tx.closeOut(mc.id)}>
+        {tx.busy ?? "Out of time · close it out"}
+      </button>
+    );
+  } else if (mc && mc.status === 2) {
+    move = (
+      <>
+        <div className="serif" style={{ fontSize: 21, fontWeight: 700 }}>{winnerIsMe ? "You won the race" : "You finished"}</div>
+        <div className="muted" style={{ fontSize: 14, lineHeight: 1.5 }}>
+          {winnerIsMe ? "The pot is yours: claim it above. Anyone still running keeps melting, and what they melt now is shared with everyone who finishes." : "Your melt stopped. You share in what the runners still out there lose."}
+        </div>
+      </>
+    );
+  } else if (mc && mc.status === 1 && aiPact && track && myCode && me) {
+    const s = track.steps[Math.min(myNext, N - 1)];
+    move = (
+      <>
+        {lastMine && !lastMine.pass && (
+          <div className="tk-chainline no" style={{ marginTop: 0 }}>
+            <Ico d={ICON.warn} size={16} />
+            <span>Step {lastMine.step}, not yet: {lastMine.say}</span>
+          </div>
+        )}
+        <PactProof
+          p={p}
+          me={me.address}
+          step={myNext + 1}
+          total={N}
+          title={s.title}
+          rule={s.proof}
+          kind={s.kind}
+          code={myCode}
+          onResult={() => {
+            qc.invalidateQueries({ queryKey: ["progress", String(p.id)] });
+            qc.invalidateQueries({ queryKey: ["log", "pact", String(p.id)] });
+          }}
+        />
+      </>
+    );
+  } else if (mc && mc.status === 1 && p.decl && !aiPact) {
+    move = <RefereeWait referee={p.decl.referee} who="you" />;
+  } else if (mc && mc.status === 1) {
+    move = (
+      <button className="cta" disabled={!!tx.busy} onClick={() => tx.vote()}>
+        {tx.busy ?? "Vote, and cross the line"}
+      </button>
+    );
   }
 
-  const sub =
-    forming && now < p.terms.deadline
-      ? `Both must stake within ${countdown(Number(p.terms.deadline - now))}, or it’s called off.`
-      : !forming && !cancelled && (hm === "warming" || ht === "warming")
-        ? `Melting starts in ${countdown(Number(bleed - now))}. Vote before then and you lose nothing.`
-        : null;
+  const cols = raceColours(order.map((m) => m.address));
+  const stepsList = track ? track.steps : [{ title: "Vote on the proposal", due: Number(p.terms.deadline), proof: "", kind: "link" as const, effort: 0 }];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, width: "100%" }}>
-      <h1 className="serif duel-h">{headline}</h1>
-      <div className="pact-goal">
-        {p.decl ? (
-          <>
-            The race: whoever <b style={{ color: "var(--ink)" }}>{p.decl.text}</b> first · judged by {shortAddr(p.decl.referee)}
-          </>
-        ) : (
-          <>The race: whoever votes on the proposal first · proved on-chain</>
-        )}
-      </div>
-      {sub && <div className="muted" style={{ fontSize: 16 }}>{sub}</div>}
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 18, width: "100%" }}>
+      <section style={{ textAlign: "center" }} className="rise">
+        <div className="eyebrow" style={{ letterSpacing: ".2em" }}>
+          {p.members.length === 2 ? "A DUEL" : `A RACE OF ${p.members.length}`} · DUEL Nº {String(p.id).padStart(3, "0")} · {fmtUsdc(p.terms.stake)} EACH ·{" "}
+          {aiPact ? "JUDGED BY THE AI HERALD" : p.decl ? `JUDGED BY ${shortAddr(p.decl.referee)}` : "PROVED ON-CHAIN"}
+        </div>
+        <h1 className="serif duel-h" style={{ marginTop: 6 }}>
+          Whoever <em>{goal}</em> first takes the pot.
+        </h1>
+        <div className="muted" style={{ fontSize: 15 }}>
+          {phase === "ready"
+            ? p.status === 4
+              ? "Called off. Everyone was refunded."
+              : `Everyone stakes by ${when(Number(p.terms.deadline))}, or it’s called off.`
+            : phase === "race"
+              ? t < Number(p.terms.deadline)
+                ? `Deadline ${when(Number(p.terms.deadline))}. Uncleared stakes melt after that${p.terms.grace ? ` and a grace period` : ""}.`
+                : `Past the deadline: melting starts at ${hm(Number(bleed))}.`
+              : phase === "melting"
+                ? "Time’s up: every uncleared stake is melting into the pot."
+                : winnerIsMe
+                  ? "You crossed the line first."
+                  : `${winner ? shortAddr(winner.address) : "Someone"} crossed the line first.`}
+        </div>
+      </section>
 
-      <HeatLamps a={me} b={them} now={now} crucible={crucible} />
+      <PixelRace
+        racers={racers}
+        steps={N}
+        phase={phase}
+        timer={timer}
+        timerTone={phase === "melting" ? "melt" : phase === "finish" ? "done" : "plain"}
+        pot={phase === "finish" ? "TAKEN" : fmtUsdc(pot)}
+        pulse={pulse}
+        tag={`DUEL Nº ${String(p.id).padStart(3, "0")} · ${p.members.length === 2 ? "1P vs 2P" : `${p.members.length} PLAYERS`}`}
+        aria={
+          phase === "ready"
+            ? "Runners waiting at the start line."
+            : phase === "race"
+              ? "The race is on."
+              : phase === "melting"
+                ? "Time is up. Coins spill from every runner who hasn't finished and fall into the pot."
+                : `${winnerIsMe ? "You cross" : "A runner crosses"} the finish line first.`
+        }
+        finishTitle="FINISH!"
+        finishSub={winnerIsMe ? "YOU TAKE THE POT" : `${winner ? hudName(winner.address) : ""} TAKES THE POT`}
+      />
 
-      <div className="duel-labels rise" style={{ animationDelay: ".2s" }}>
-        {[me, them].map((m) => {
-          const h = heatOf(m, now);
-          const c = m.commitment;
-          const lost = c ? melted(c, now) : 0n;
-          const text = {
-            empty: "hasn’t staked yet",
-            warming: `lamp on · ${fmtUsdc(c?.stake ?? 0n)} still whole`,
-            melting: `under heat · ${fmtUsdc(lost)} lost`,
-            floor: `at the floor · ${fmtUsdc(lost)} lost`,
-            done: `lamp off · ${fmtUsdc((c?.stake ?? 0n) - lost)} kept`,
-            expired: `out of time · ${fmtUsdc(lost)} lost`,
-            cancelled: "refunded",
-          }[h];
-          return (
-            <div key={m.address} style={{ textAlign: "center", width: 300 }}>
-              <div className="serif" style={{ fontSize: 24, fontWeight: 900 }}>{name(m)}</div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: lampOn(h) || h === "expired" ? "#B8441A" : "var(--accent)" }}>{text}</div>
+      <section className="rc-panels rise" style={{ animationDelay: ".1s" }}>
+        <div className="rc-panel">
+          <div className="tk-eyebrow" style={{ color: "var(--accent)" }}>THE SHARED TRACK</div>
+          <div className="muted" style={{ fontSize: 13, marginTop: -6 }}>{aiPact ? "Drafted and judged by the AI herald" : "One step, proved on-chain"}</div>
+          {stepsList.map((s, j) => (
+            <div key={j} className="rc-steprow">
+              <svg width="14" height="22" viewBox="0 0 5 9" shapeRendering="crispEdges" aria-hidden="true" style={{ flex: "none", color: myNext > j ? "#E7B84B" : "#C9BFA6" }}>
+                <path d="M2 3h1v6h-1z" fill="#2A1F3D" />
+                <path d="M1 0h3v1h1v2h-1v1h-3v-1h-1v-2h1z" fill="currentColor" />
+              </svg>
+              <span style={{ flex: 1 }}>
+                <b>{j + 1}.</b> {s.title}
+                {track && <span style={{ display: "block", fontSize: 12, color: "var(--faint)" }}>Due {dayShort(s.due)} · {hm(s.due)}</span>}
+              </span>
+              <span style={{ display: "flex", gap: 3 }}>
+                {order
+                  .map((m, oi) => ({ m, col: cols[oi] }))
+                  .filter(({ m }) => m.commitment && progressOf(m) > j)
+                  .map(({ m, col }) => (
+                    <span key={m.address} title={shortAddr(m.address)} style={{ width: 10, height: 10, borderRadius: 3, background: look(m.address, col).body, boxShadow: "0 0 0 1.5px #2A1F3D" }} />
+                  ))}
+              </span>
             </div>
-          );
-        })}
-      </div>
-
-      <div className="crucible-pill rise" style={{ animationDelay: ".3s" }}>
-        <span className="muted" style={{ fontSize: 15 }}>The crucible</span>
-        <span className="serif" style={{ fontSize: 40, fontWeight: 900, color: "var(--accent)" }}>{fmtUsdc(crucible)}</span>
-        <span className="muted" style={{ fontSize: 15 }}>{crucibleNote}</span>
-      </div>
-
-      <div style={{ width: "100%", maxWidth: 460, display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
-        {tx.err && <div className="err">{tx.err}</div>}
-        {tx.done && <div className="okmsg">{tx.done}</div>}
-        {action}
-        {!p.decl && p.creator.toLowerCase() === address?.toLowerCase() && <FinishPactSetup pactId={p.id} />}
-        {forming && (them.commitment === null || me.commitment === null) && <InviteLink tab="duel" pactId={p.id} />}
-      </div>
+          ))}
+        </div>
+        <div className="rc-panel dark">
+          <div className="rc-px" style={{ fontSize: 10, color: "#C9B6FF", letterSpacing: ".06em" }}>THE HERALD’S CALLS</div>
+          {calls.length === 0 && <div style={{ fontSize: 14, color: "#B9AEE6" }}>{forming ? "The race starts when every lane is full." : "No proof sent yet. First to clear the track takes the pot."}</div>}
+          {calls.slice(0, 6).map((c, i) => (
+            <div key={i} className="rc-feedrow" style={{ opacity: Math.max(0.5, 1 - i * 0.12) }}>
+              <span className="rc-feedt">{dayShort(c.at)} {hm(c.at)}</span>
+              <span style={{ color: c.pass ? "#EDE8FF" : "#FFB59A" }}>{c.text}</span>
+            </div>
+          ))}
+        </div>
+        <div className="rc-panel">
+          <div className="tk-eyebrow muted">YOUR MOVE</div>
+          {tx.err && <div className="err">{tx.err}</div>}
+          {tx.done && <div className="okmsg">{tx.done}</div>}
+          {move}
+          {p.creator.toLowerCase() === address?.toLowerCase() && <FinishPactSetup pactId={p.id} />}
+          {forming && <InviteLink tab="duel" pactId={p.id} />}
+          {aiPact && referee && p.decl && !same(p.decl.referee, referee) && (
+            <div className="muted" style={{ fontSize: 12 }}>This duel names a different AI referee ({shortAddr(p.decl.referee)}) than the one this app is connected to.</div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
@@ -305,7 +383,6 @@ export function DuelScreen({ initialPact }: { initialPact: bigint | null }) {
   const [sel, setSel] = useState<bigint | null>(initialPact);
   const [creating, setCreating] = useState(false);
 
-  // default to the newest duel once they load
   useEffect(() => {
     if (sel === null && !creating && duels.length) setSel(duels[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -326,19 +403,19 @@ export function DuelScreen({ initialPact }: { initialPact: bigint | null }) {
   if (!address) {
     return (
       <main style={{ maxWidth: 960, textAlign: "center", paddingTop: 80 }}>
-        <h1 className="serif" style={{ fontSize: 40 }}>Connect to duel.</h1>
+        <h1 className="serif" style={{ fontSize: 40 }}>Connect to race.</h1>
       </main>
     );
   }
 
   return (
-    <main style={{ maxWidth: 960, display: "flex", flexDirection: "column", alignItems: "center", gap: 18, paddingTop: 0 }}>
+    <main style={{ maxWidth: 1100, display: "flex", flexDirection: "column", alignItems: "center", gap: 18, paddingTop: 0 }}>
       <ClaimBar />
       <PactPicker label="DUELS" pacts={duels} selected={creating ? null : sel} onSelect={choose} onNew={() => choose(null)} />
       {isLoading && !duels.length ? (
         <div className="muted">Reading the vault…</div>
       ) : current && !creating ? (
-        <DuelView p={current} now={now} />
+        <RaceView key={String(current.id)} p={current} now={now} />
       ) : sel !== null && !creating && !current ? (
         <div className="muted" style={{ textAlign: "center" }}>
           Duel Nº {String(sel)} isn’t one of yours, or it’s still loading.
