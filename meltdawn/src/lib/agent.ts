@@ -83,7 +83,8 @@ export function recallTrack(hash: string): Track | null {
 }
 
 export async function fileToSubmission(f: File): Promise<Submission["file"]> {
-  if (f.size > 10_000_000) throw new Error("That file is too big (10 MB max).");
+  // the referee may run on Vercel, which refuses requests over 4.5 MB; base64 adds a third
+  if (f.size > 3_000_000) throw new Error("That file is too big (3 MB max). Export a smaller PDF, or share a link instead.");
   const buf = new Uint8Array(await f.arrayBuffer());
   let bin = "";
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));

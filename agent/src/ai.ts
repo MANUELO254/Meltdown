@@ -1,6 +1,6 @@
 // The AI does two jobs: draft a track sized to the deadline, and judge proof against a sealed step.
 // It runs on Claude (ANTHROPIC_API_KEY) or on Gemini's free tier (GEMINI_API_KEY). Same prompts, same checks.
-import { MAX_STEPS, type ProofKind, type Step } from "./track.ts";
+import { MAX_STEPS, type ProofKind, type Step } from "./track";
 
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY ?? "";
 const GEMINI_KEY = process.env.GEMINI_API_KEY ?? "";

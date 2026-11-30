@@ -2,7 +2,8 @@
 import { createPublicClient, createWalletClient, http, parseAbi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import { goalFromText, hashFromText, taskRef } from "./track.ts";
+import { goalFromText, hashFromText, taskRef } from "./track";
+import { withLock } from "./store";
 
 const env = (k: string) => (process.env[k] ?? "").trim();
 const addr = (k: string) => {
@@ -102,19 +103,15 @@ export async function pactMembers(id: bigint): Promise<`0x${string}`[]> {
   return [...members];
 }
 
-// one transaction at a time, so nonces never collide
-let queue: Promise<unknown> = Promise.resolve();
-
+// one transaction at a time, even across serverless copies, so nonces never collide
 export function attest(doer: `0x${string}`, ref: `0x${string}`): Promise<`0x${string}`> {
-  const job = queue.then(async () => {
+  return withLock("attest", async () => {
     if (!wallet || !account || !PROOF_OF_DONE) throw new Error("The referee has no wallet (AGENT_PRIVATE_KEY) or PROOF_OF_DONE set.");
     const hash = await wallet.writeContract({ address: PROOF_OF_DONE, abi: podAbi, functionName: "attest", args: [doer, ref] });
     const r = await pub.waitForTransactionReceipt({ hash });
     if (r.status !== "success") throw new Error("The Done transaction reverted.");
     return hash;
-  });
-  queue = job.catch(() => undefined);
-  return job;
+  }, 120_000);
 }
 
 /** Each verdict is signed, so the log can't be quietly rewritten later. */

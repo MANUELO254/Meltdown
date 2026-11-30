@@ -1,5 +1,5 @@
 // Turns what someone submitted into something Claude can read: page text, a PDF, an image or a note.
-import type { Block, Evidence } from "./ai.ts";
+import type { Block, Evidence } from "./ai";
 
 export type Submission = {
   link?: string;
