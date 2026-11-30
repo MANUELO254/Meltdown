@@ -23,7 +23,7 @@ async function redis<T = unknown>(...cmd: (string | number)[]): Promise<T> {
 }
 
 // ------------------------------------------------------------------ files
-const ROOT = process.env.DATA_DIR || join(process.cwd(), "data");
+const ROOT = process.env.DATA_DIR || (process.env.VERCEL ? "/tmp/meltdawn-data" : join(process.cwd(), "data"));
 let made = false;
 function dir(sub: string) {
   if (!made) {

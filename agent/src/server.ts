@@ -15,7 +15,7 @@ if (existsSync(".env")) {
 
 async function main() {
   // loaded after .env, because these read their settings when they load
-  const { handle, banner } = require("./app") as typeof import("./app");
+  const { handle, banner } = require("./routes") as typeof import("./routes");
   const PORT = Number(process.env.PORT || 8787);
   createServer((req, res) => void handle(req, res)).listen(PORT, () => console.log(banner(`http://localhost:${PORT}`)));
 }
