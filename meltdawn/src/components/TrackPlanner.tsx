@@ -38,7 +38,7 @@ export const KIND: Record<ProofKind, { label: string; strong: boolean }> = {
 
 export type PlannerValue = { steps: Step[]; level: Draft["verdict"]["level"]; draftedAt: number } | null;
 
-const toLocalInput = (t: number) => {
+export const toLocalInput = (t: number) => {
   const d = new Date(t * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;

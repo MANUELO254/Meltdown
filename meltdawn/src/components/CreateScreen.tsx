@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { isAddress, parseEventLogs } from "viem";
 import { useAccount, useReadContract } from "wagmi";
 import {
@@ -23,7 +23,7 @@ import { MAX_TEXT, clearPending, newSalt, savePending, taskRef, textBytes } from
 import { declText, stepRef, trackHash, type Track } from "../lib/track";
 import { putTrack, rememberTrack } from "../lib/agent";
 import { useReferee } from "../hooks/useReferee";
-import { TrackPlanner, type PlannerValue } from "./TrackPlanner";
+import { TrackPlanner, toLocalInput, type PlannerValue } from "./TrackPlanner";
 import { when } from "./TrackMap";
 import { useTx } from "../hooks/useTx";
 import { HEAT, HeatDial } from "./HeatDial";
@@ -249,7 +249,7 @@ export function CreateScreen({ onDone }: { onDone: () => void }) {
               <span>
                 {what === "ai" ? (
                   <>
-                    by <span className="token gold" style={{ cursor: "default" }}>{when(deadlineAt)}</span>
+                    by <DeadlineToken value={deadlineAt} onChange={setDeadlineAt} disabled={locked} />
                   </>
                 ) : (
                   <>
@@ -304,7 +304,8 @@ export function CreateScreen({ onDone }: { onDone: () => void }) {
               <div className="pledge-hints">
                 {words && nBytes > 200 && <span className="bad">Keep the goal under 200 bytes; put detail in the planner’s notes.</span>}
                 {!aiOn && <span className="bad">The AI referee needs the Declarations contract (VITE_DECLARATIONS) and the referee service running (VITE_AGENT_URL).</span>}
-                <span>Draft your track below. Each step you pass is written on-chain and slows the melt; the last one stops it.</span>
+                {deadlineAt <= nowS + 60 && <span className="bad">That deadline has passed. Tap the date to pick a new one.</span>}
+                <span>Tap the date to set your deadline, then draft your track below. Each step you pass is written on-chain and slows the melt; the last one stops it.</span>
               </div>
             )}
 
@@ -431,5 +432,46 @@ export function CreateScreen({ onDone }: { onDone: () => void }) {
         </div>
       </main>
     </>
+  );
+}
+
+/** The deadline in the pledge sentence: tap it to pick a date and time. */
+function DeadlineToken({ value, onChange, disabled }: { value: number; onChange: (t: number) => void; disabled: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const open = () => {
+    const el = ref.current;
+    if (!el) return;
+    try {
+      el.showPicker();
+    } catch {
+      el.focus();
+      el.click();
+    }
+  };
+  return (
+    <span className="token-date">
+      <button type="button" className="token gold" aria-label={`Deadline: ${when(value)}. Change it`} disabled={disabled} onClick={open}>
+        {when(value)}
+        {!disabled && (
+          <svg className="token-cal" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <path d="M3 4h10v9H3z M3 7h10 M6 2v3 M10 2v3" />
+          </svg>
+        )}
+      </button>
+      <input
+        ref={ref}
+        type="datetime-local"
+        className="token-date-input"
+        tabIndex={-1}
+        aria-hidden="true"
+        min={toLocalInput(Math.floor(Date.now() / 1000) + 300)}
+        value={toLocalInput(value)}
+        disabled={disabled}
+        onChange={(e) => {
+          const t = Math.floor(new Date(e.target.value).getTime() / 1000);
+          if (Number.isFinite(t)) onChange(t);
+        }}
+      />
+    </span>
   );
 }
